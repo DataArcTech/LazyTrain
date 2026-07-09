@@ -1,0 +1,50 @@
+{
+  "builder_name": "json",
+  "citation": "",
+  "config_name": "default",
+  "dataset_name": "meta_math_qa",
+  "dataset_size": 369474919,
+  "description": "",
+  "download_checksums": {
+    "hf://datasets/swift/MetaMathQA@master/MetaMathQA-395K.json": {
+      "num_bytes": 395626321,
+      "checksum": null
+    }
+  },
+  "download_size": 395626321,
+  "features": {
+    "query": {
+      "dtype": "string",
+      "_type": "Value"
+    },
+    "response": {
+      "dtype": "string",
+      "_type": "Value"
+    },
+    "type": {
+      "dtype": "string",
+      "_type": "Value"
+    },
+    "original_question": {
+      "dtype": "string",
+      "_type": "Value"
+    }
+  },
+  "homepage": "",
+  "license": "",
+  "size_in_bytes": 765101240,
+  "splits": {
+    "train": {
+      "name": "train",
+      "num_bytes": 369474919,
+      "num_examples": 395000,
+      "dataset_name": "meta_math_qa"
+    }
+  },
+  "version": {
+    "version_str": "0.0.0",
+    "major": 0,
+    "minor": 0,
+    "patch": 0
+  }
+}

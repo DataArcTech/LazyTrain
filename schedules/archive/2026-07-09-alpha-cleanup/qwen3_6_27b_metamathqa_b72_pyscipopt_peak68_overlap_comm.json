@@ -1,0 +1,1296 @@
+{
+  "activation_policy": {
+    "0": "checkpoint_gpu",
+    "1": "offload_cpu",
+    "10": "checkpoint_gpu",
+    "11": "checkpoint_gpu",
+    "12": "checkpoint_gpu",
+    "13": "recompute",
+    "14": "recompute",
+    "15": "recompute",
+    "16": "checkpoint_gpu",
+    "17": "recompute",
+    "18": "checkpoint_gpu",
+    "19": "checkpoint_gpu",
+    "2": "checkpoint_gpu",
+    "20": "checkpoint_gpu",
+    "21": "recompute",
+    "22": "recompute",
+    "23": "recompute",
+    "24": "checkpoint_gpu",
+    "25": "recompute",
+    "26": "recompute",
+    "27": "recompute",
+    "28": "checkpoint_gpu",
+    "29": "recompute",
+    "3": "offload_cpu",
+    "30": "checkpoint_gpu",
+    "31": "offload_cpu",
+    "32": "checkpoint_gpu",
+    "33": "recompute",
+    "34": "recompute",
+    "35": "recompute",
+    "36": "checkpoint_gpu",
+    "37": "recompute",
+    "38": "checkpoint_gpu",
+    "39": "recompute",
+    "4": "checkpoint_gpu",
+    "40": "checkpoint_gpu",
+    "41": "recompute",
+    "42": "recompute",
+    "43": "checkpoint_gpu",
+    "44": "checkpoint_gpu",
+    "45": "recompute",
+    "46": "recompute",
+    "47": "recompute",
+    "48": "checkpoint_gpu",
+    "49": "recompute",
+    "5": "offload_cpu",
+    "50": "recompute",
+    "51": "recompute",
+    "52": "checkpoint_gpu",
+    "53": "checkpoint_gpu",
+    "54": "checkpoint_gpu",
+    "55": "checkpoint_gpu",
+    "56": "checkpoint_gpu",
+    "57": "recompute",
+    "58": "recompute",
+    "59": "recompute",
+    "6": "offload_cpu",
+    "60": "checkpoint_gpu",
+    "61": "recompute",
+    "62": "recompute",
+    "63": "recompute",
+    "64": "checkpoint_gpu",
+    "7": "recompute",
+    "8": "offload_cpu",
+    "9": "offload_cpu"
+  },
+  "checkpoints": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    8,
+    9,
+    10,
+    11,
+    12,
+    16,
+    18,
+    19,
+    20,
+    24,
+    28,
+    30,
+    31,
+    32,
+    36,
+    38,
+    40,
+    43,
+    44,
+    48,
+    52,
+    53,
+    54,
+    55,
+    56,
+    60,
+    64
+  ],
+  "metadata": {
+    "activation_budget_bytes": 20995008102,
+    "activation_budget_gb": 19.55312499962747,
+    "activation_bytes": 754974720,
+    "activation_comm_capacity_fraction": 0.5,
+    "activation_comm_window_ms_scale": 1.0,
+    "activation_d2h_bandwidth_gbps": 12.0,
+    "activation_h2d_bandwidth_gbps": 12.0,
+    "allow_cpu_offload": true,
+    "baseline_checkpoint_bytes": 12834570240,
+    "baseline_checkpoint_interval": 4,
+    "baseline_checkpoints": 17,
+    "baseline_peak_gb": 60.4,
+    "batch_size": 72,
+    "checkpoint_penalty": 1e-05,
+    "cpu_activation_budget_bytes": null,
+    "cpu_activation_budget_gb": 0.0,
+    "cpu_offload_checkpoints": [
+      1,
+      3,
+      5,
+      6,
+      8,
+      9,
+      31
+    ],
+    "cpu_offload_cost": 125.82911999999999,
+    "cpu_offload_cost_ms": 125.82911999999999,
+    "d2h_assignments": [
+      {
+        "boundary": 1,
+        "bytes": 84000000.0,
+        "window": 1
+      },
+      {
+        "boundary": 1,
+        "bytes": 84000000.0,
+        "window": 2
+      },
+      {
+        "boundary": 1,
+        "bytes": 39075840.0,
+        "window": 25
+      },
+      {
+        "boundary": 1,
+        "bytes": 84000000.0,
+        "window": 33
+      },
+      {
+        "boundary": 1,
+        "bytes": 55898880.0,
+        "window": 50
+      },
+      {
+        "boundary": 1,
+        "bytes": 84000000.0,
+        "window": 54
+      },
+      {
+        "boundary": 1,
+        "bytes": 120000000.0,
+        "window": 55
+      },
+      {
+        "boundary": 1,
+        "bytes": 84000000.0,
+        "window": 61
+      },
+      {
+        "boundary": 1,
+        "bytes": 120000000.0,
+        "window": 63
+      },
+      {
+        "boundary": 3,
+        "bytes": 120000000.0,
+        "window": 3
+      },
+      {
+        "boundary": 3,
+        "bytes": 84000000.0,
+        "window": 4
+      },
+      {
+        "boundary": 3,
+        "bytes": 44924160.0,
+        "window": 25
+      },
+      {
+        "boundary": 3,
+        "bytes": 120000000.0,
+        "window": 27
+      },
+      {
+        "boundary": 3,
+        "bytes": 84000000.0,
+        "window": 29
+      },
+      {
+        "boundary": 3,
+        "bytes": 84000000.0,
+        "window": 30
+      },
+      {
+        "boundary": 3,
+        "bytes": 14050560.0,
+        "window": 39
+      },
+      {
+        "boundary": 3,
+        "bytes": 120000000.0,
+        "window": 47
+      },
+      {
+        "boundary": 3,
+        "bytes": 84000000.0,
+        "window": 48
+      },
+      {
+        "boundary": 5,
+        "bytes": 84000000.0,
+        "window": 5
+      },
+      {
+        "boundary": 5,
+        "bytes": 120000000.0,
+        "window": 19
+      },
+      {
+        "boundary": 5,
+        "bytes": 84000000.0,
+        "window": 20
+      },
+      {
+        "boundary": 5,
+        "bytes": 84000000.0,
+        "window": 21
+      },
+      {
+        "boundary": 5,
+        "bytes": 84000000.0,
+        "window": 22
+      },
+      {
+        "boundary": 5,
+        "bytes": 120000000.0,
+        "window": 23
+      },
+      {
+        "boundary": 5,
+        "bytes": 84000000.0,
+        "window": 24
+      },
+      {
+        "boundary": 5,
+        "bytes": 84000000.0,
+        "window": 26
+      },
+      {
+        "boundary": 5,
+        "bytes": 10974720.0,
+        "window": 35
+      },
+      {
+        "boundary": 6,
+        "bytes": 84000000.0,
+        "window": 6
+      },
+      {
+        "boundary": 6,
+        "bytes": 120000000.0,
+        "window": 7
+      },
+      {
+        "boundary": 6,
+        "bytes": 58974720.0,
+        "window": 14
+      },
+      {
+        "boundary": 6,
+        "bytes": 120000000.0,
+        "window": 15
+      },
+      {
+        "boundary": 6,
+        "bytes": 84000000.0,
+        "window": 16
+      },
+      {
+        "boundary": 6,
+        "bytes": 84000000.0,
+        "window": 17
+      },
+      {
+        "boundary": 6,
+        "bytes": 84000000.0,
+        "window": 18
+      },
+      {
+        "boundary": 6,
+        "bytes": 120000000.0,
+        "window": 59
+      },
+      {
+        "boundary": 8,
+        "bytes": 84000000.0,
+        "window": 8
+      },
+      {
+        "boundary": 8,
+        "bytes": 57949440.0,
+        "window": 9
+      },
+      {
+        "boundary": 8,
+        "bytes": 84000000.0,
+        "window": 12
+      },
+      {
+        "boundary": 8,
+        "bytes": 84000000.0,
+        "window": 13
+      },
+      {
+        "boundary": 8,
+        "bytes": 25025280.0,
+        "window": 14
+      },
+      {
+        "boundary": 8,
+        "bytes": 84000000.0,
+        "window": 28
+      },
+      {
+        "boundary": 8,
+        "bytes": 84000000.0,
+        "window": 44
+      },
+      {
+        "boundary": 8,
+        "bytes": 84000000.0,
+        "window": 56
+      },
+      {
+        "boundary": 8,
+        "bytes": 84000000.0,
+        "window": 58
+      },
+      {
+        "boundary": 8,
+        "bytes": 84000000.0,
+        "window": 60
+      },
+      {
+        "boundary": 9,
+        "bytes": 26050560.0,
+        "window": 9
+      },
+      {
+        "boundary": 9,
+        "bytes": 84000000.0,
+        "window": 10
+      },
+      {
+        "boundary": 9,
+        "bytes": 120000000.0,
+        "window": 11
+      },
+      {
+        "boundary": 9,
+        "bytes": 68924160.0,
+        "window": 40
+      },
+      {
+        "boundary": 9,
+        "bytes": 84000000.0,
+        "window": 41
+      },
+      {
+        "boundary": 9,
+        "bytes": 84000000.0,
+        "window": 42
+      },
+      {
+        "boundary": 9,
+        "bytes": 120000000.0,
+        "window": 43
+      },
+      {
+        "boundary": 9,
+        "bytes": 84000000.0,
+        "window": 45
+      },
+      {
+        "boundary": 9,
+        "bytes": 84000000.0,
+        "window": 46
+      },
+      {
+        "boundary": 31,
+        "bytes": 120000000.0,
+        "window": 31
+      },
+      {
+        "boundary": 31,
+        "bytes": 84000000.0,
+        "window": 32
+      },
+      {
+        "boundary": 31,
+        "bytes": 84000000.0,
+        "window": 34
+      },
+      {
+        "boundary": 31,
+        "bytes": 109025280.0,
+        "window": 35
+      },
+      {
+        "boundary": 31,
+        "bytes": 84000000.0,
+        "window": 36
+      },
+      {
+        "boundary": 31,
+        "bytes": 84000000.0,
+        "window": 37
+      },
+      {
+        "boundary": 31,
+        "bytes": 84000000.0,
+        "window": 38
+      },
+      {
+        "boundary": 31,
+        "bytes": 105949440.0,
+        "window": 39
+      }
+    ],
+    "d2h_bandwidth_gbps": 12.0,
+    "d2h_exposed_bytes": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "d2h_window_capacity_bytes": [
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000
+    ],
+    "d2h_window_capacity_gb": 5.543231964111328,
+    "disable_cpu_offload": false,
+    "disable_zero_waste_recompute": false,
+    "dtype_bytes": 2,
+    "enable_overlap_aware_offload": true,
+    "estimated_cpu_offload_cost_ms": 125.82911999999999,
+    "estimated_d2h_ms_per_activation": 62.914559999999994,
+    "estimated_h2d_ms_per_activation": 62.914559999999994,
+    "exposed_activation_comm_ms": 0.0,
+    "gpu_checkpoints": [
+      0,
+      2,
+      4,
+      10,
+      11,
+      12,
+      16,
+      18,
+      19,
+      20,
+      24,
+      28,
+      30,
+      32,
+      36,
+      38,
+      40,
+      43,
+      44,
+      48,
+      52,
+      53,
+      54,
+      55,
+      56,
+      60,
+      64
+    ],
+    "gpu_memory_gb": 80.0,
+    "h2d_assignments": [
+      {
+        "boundary": 1,
+        "bytes": 84000000.0,
+        "window": 1
+      },
+      {
+        "boundary": 1,
+        "bytes": 84000000.0,
+        "window": 2
+      },
+      {
+        "boundary": 1,
+        "bytes": 73025280.0,
+        "window": 5
+      },
+      {
+        "boundary": 1,
+        "bytes": 2050560.0,
+        "window": 10
+      },
+      {
+        "boundary": 1,
+        "bytes": 120000000.0,
+        "window": 47
+      },
+      {
+        "boundary": 1,
+        "bytes": 84000000.0,
+        "window": 48
+      },
+      {
+        "boundary": 1,
+        "bytes": 84000000.0,
+        "window": 49
+      },
+      {
+        "boundary": 1,
+        "bytes": 84000000.0,
+        "window": 52
+      },
+      {
+        "boundary": 1,
+        "bytes": 55898880.0,
+        "window": 53
+      },
+      {
+        "boundary": 1,
+        "bytes": 84000000.0,
+        "window": 54
+      },
+      {
+        "boundary": 3,
+        "bytes": 120000000.0,
+        "window": 3
+      },
+      {
+        "boundary": 3,
+        "bytes": 84000000.0,
+        "window": 4
+      },
+      {
+        "boundary": 3,
+        "bytes": 10974720.0,
+        "window": 5
+      },
+      {
+        "boundary": 3,
+        "bytes": 84000000.0,
+        "window": 26
+      },
+      {
+        "boundary": 3,
+        "bytes": 120000000.0,
+        "window": 27
+      },
+      {
+        "boundary": 3,
+        "bytes": 84000000.0,
+        "window": 36
+      },
+      {
+        "boundary": 3,
+        "bytes": 84000000.0,
+        "window": 44
+      },
+      {
+        "boundary": 3,
+        "bytes": 84000000.0,
+        "window": 45
+      },
+      {
+        "boundary": 3,
+        "bytes": 84000000.0,
+        "window": 46
+      },
+      {
+        "boundary": 5,
+        "bytes": 110050560.0,
+        "window": 23
+      },
+      {
+        "boundary": 5,
+        "bytes": 84000000.0,
+        "window": 24
+      },
+      {
+        "boundary": 5,
+        "bytes": 84000000.0,
+        "window": 25
+      },
+      {
+        "boundary": 5,
+        "bytes": 84000000.0,
+        "window": 29
+      },
+      {
+        "boundary": 5,
+        "bytes": 84000000.0,
+        "window": 30
+      },
+      {
+        "boundary": 5,
+        "bytes": 84000000.0,
+        "window": 41
+      },
+      {
+        "boundary": 5,
+        "bytes": 84000000.0,
+        "window": 42
+      },
+      {
+        "boundary": 5,
+        "bytes": 68924160.0,
+        "window": 50
+      },
+      {
+        "boundary": 5,
+        "bytes": 72000000.0,
+        "window": 63
+      },
+      {
+        "boundary": 6,
+        "bytes": 84000000.0,
+        "window": 6
+      },
+      {
+        "boundary": 6,
+        "bytes": 120000000.0,
+        "window": 7
+      },
+      {
+        "boundary": 6,
+        "bytes": 1025280.0,
+        "window": 13
+      },
+      {
+        "boundary": 6,
+        "bytes": 84000000.0,
+        "window": 16
+      },
+      {
+        "boundary": 6,
+        "bytes": 84000000.0,
+        "window": 17
+      },
+      {
+        "boundary": 6,
+        "bytes": 120000000.0,
+        "window": 19
+      },
+      {
+        "boundary": 6,
+        "bytes": 84000000.0,
+        "window": 21
+      },
+      {
+        "boundary": 6,
+        "bytes": 9949440.0,
+        "window": 23
+      },
+      {
+        "boundary": 6,
+        "bytes": 84000000.0,
+        "window": 28
+      },
+      {
+        "boundary": 6,
+        "bytes": 84000000.0,
+        "window": 58
+      },
+      {
+        "boundary": 8,
+        "bytes": 84000000.0,
+        "window": 8
+      },
+      {
+        "boundary": 8,
+        "bytes": 84000000.0,
+        "window": 9
+      },
+      {
+        "boundary": 8,
+        "bytes": 81949440.0,
+        "window": 10
+      },
+      {
+        "boundary": 8,
+        "bytes": 25025280.0,
+        "window": 11
+      },
+      {
+        "boundary": 8,
+        "bytes": 82974720.0,
+        "window": 13
+      },
+      {
+        "boundary": 8,
+        "bytes": 25025280.0,
+        "window": 34
+      },
+      {
+        "boundary": 8,
+        "bytes": 84000000.0,
+        "window": 57
+      },
+      {
+        "boundary": 8,
+        "bytes": 120000000.0,
+        "window": 59
+      },
+      {
+        "boundary": 8,
+        "bytes": 84000000.0,
+        "window": 60
+      },
+      {
+        "boundary": 8,
+        "bytes": 84000000.0,
+        "window": 62
+      },
+      {
+        "boundary": 9,
+        "bytes": 94974720.0,
+        "window": 11
+      },
+      {
+        "boundary": 9,
+        "bytes": 84000000.0,
+        "window": 12
+      },
+      {
+        "boundary": 9,
+        "bytes": 84000000.0,
+        "window": 14
+      },
+      {
+        "boundary": 9,
+        "bytes": 120000000.0,
+        "window": 15
+      },
+      {
+        "boundary": 9,
+        "bytes": 84000000.0,
+        "window": 18
+      },
+      {
+        "boundary": 9,
+        "bytes": 84000000.0,
+        "window": 20
+      },
+      {
+        "boundary": 9,
+        "bytes": 84000000.0,
+        "window": 22
+      },
+      {
+        "boundary": 9,
+        "bytes": 120000000.0,
+        "window": 43
+      },
+      {
+        "boundary": 31,
+        "bytes": 120000000.0,
+        "window": 31
+      },
+      {
+        "boundary": 31,
+        "bytes": 84000000.0,
+        "window": 32
+      },
+      {
+        "boundary": 31,
+        "bytes": 84000000.0,
+        "window": 33
+      },
+      {
+        "boundary": 31,
+        "bytes": 58974720.0,
+        "window": 34
+      },
+      {
+        "boundary": 31,
+        "bytes": 120000000.0,
+        "window": 35
+      },
+      {
+        "boundary": 31,
+        "bytes": 84000000.0,
+        "window": 37
+      },
+      {
+        "boundary": 31,
+        "bytes": 84000000.0,
+        "window": 38
+      },
+      {
+        "boundary": 31,
+        "bytes": 120000000.0,
+        "window": 39
+      }
+    ],
+    "h2d_bandwidth_gbps": 12.0,
+    "h2d_exposed_bytes": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "h2d_window_capacity_bytes": [
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000,
+      84000000,
+      84000000,
+      84000000,
+      120000000
+    ],
+    "h2d_window_capacity_gb": 5.543231964111328,
+    "hidden_size": 5120,
+    "layer_costs": [
+      14.0,
+      14.0,
+      14.0,
+      20.0,
+      14.0,
+      14.0,
+      14.0,
+      20.0,
+      14.0,
+      14.0,
+      14.0,
+      20.0,
+      14.0,
+      14.0,
+      14.0,
+      20.0,
+      14.0,
+      14.0,
+      14.0,
+      20.0,
+      14.0,
+      14.0,
+      14.0,
+      20.0,
+      14.0,
+      14.0,
+      14.0,
+      20.0,
+      14.0,
+      14.0,
+      14.0,
+      20.0,
+      14.0,
+      14.0,
+      14.0,
+      20.0,
+      14.0,
+      14.0,
+      14.0,
+      20.0,
+      14.0,
+      14.0,
+      14.0,
+      20.0,
+      14.0,
+      14.0,
+      14.0,
+      20.0,
+      14.0,
+      14.0,
+      14.0,
+      20.0,
+      14.0,
+      14.0,
+      14.0,
+      20.0,
+      14.0,
+      14.0,
+      14.0,
+      20.0,
+      14.0,
+      14.0,
+      14.0,
+      20.0
+    ],
+    "layer_recompute_ms": 20.0,
+    "max_segment_layers": 4,
+    "max_seq_len": 1024,
+    "model": "/data1/dataarc/models/Qwen3.6-27B",
+    "modeled_peak_cap_gb": 67.99999999962748,
+    "num_blocks": 33,
+    "num_checkpoints": 34,
+    "num_cpu_offload_checkpoints": 7,
+    "num_gpu_checkpoints": 27,
+    "num_layers": 64,
+    "offload_exposed_fraction": 1.0,
+    "overlap_aware_offload": true,
+    "peak_cap_gb": 68.0,
+    "safety_margin_gb": 4.0,
+    "scip_status": "optimal",
+    "selected_edges": [
+      [
+        0,
+        1
+      ],
+      [
+        1,
+        2
+      ],
+      [
+        2,
+        3
+      ],
+      [
+        3,
+        4
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        5,
+        6
+      ],
+      [
+        6,
+        8
+      ],
+      [
+        8,
+        9
+      ],
+      [
+        9,
+        10
+      ],
+      [
+        10,
+        11
+      ],
+      [
+        11,
+        12
+      ],
+      [
+        12,
+        16
+      ],
+      [
+        16,
+        18
+      ],
+      [
+        18,
+        19
+      ],
+      [
+        19,
+        20
+      ],
+      [
+        20,
+        24
+      ],
+      [
+        24,
+        28
+      ],
+      [
+        28,
+        30
+      ],
+      [
+        30,
+        31
+      ],
+      [
+        31,
+        32
+      ],
+      [
+        32,
+        36
+      ],
+      [
+        36,
+        38
+      ],
+      [
+        38,
+        40
+      ],
+      [
+        40,
+        43
+      ],
+      [
+        43,
+        44
+      ],
+      [
+        44,
+        48
+      ],
+      [
+        48,
+        52
+      ],
+      [
+        52,
+        53
+      ],
+      [
+        53,
+        54
+      ],
+      [
+        54,
+        55
+      ],
+      [
+        55,
+        56
+      ],
+      [
+        56,
+        60
+      ],
+      [
+        60,
+        64
+      ]
+    ],
+    "skip_block_tail_recompute": true,
+    "solver": "pyscipopt"
+  },
+  "num_layers": 64,
+  "objective_value": 434.0003399999992,
+  "skip_block_tail_recompute": true,
+  "version": 1
+}

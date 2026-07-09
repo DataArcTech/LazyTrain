@@ -1,0 +1,50 @@
+# Qwen3.6 27B + ModelScope MetaMathQA smoke reproduction on one visible GPU.
+
+model:
+  name: "/data1/dataarc/models/Qwen3.6-27B"
+  dtype: "bfloat16"
+  device: 0
+  attn_implementation: "sdpa"
+  trust_remote_code: true
+
+dataset:
+  path: "/data2/dataarc/wuxiaojun/RL/MegaTrain/data/metamathqa_modelscope_smoke"
+  max_seq_len: 512
+  num_workers: 0
+  query_field: "query"
+  response_field: "response"
+  template: "qwen3_5_nothink"
+  enable_thinking: false
+  train_on_prompt: false
+
+training:
+  batch_size: 1
+  gradient_accumulation_steps: 1
+  num_steps: 1
+  learning_rate: 1.0e-5
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+  seed: 42
+
+optimizer:
+  type: "adamw"
+  beta1: 0.9
+  beta2: 0.999
+  eps: 1.0e-8
+
+memory:
+  checkpoint_interval: 4
+  num_grad_slabs: 12
+
+logging:
+  log_interval: 1
+  enable_timing: true
+
+wandb:
+  enabled: true
+  project: "LazyTrain"
+  name: "qwen3.6-27b-metamathqa-smoke-gpu3"
+  tags:
+    - "qwen3.6-27b"
+    - "metamathqa"
+    - "smoke"

@@ -1,0 +1,80 @@
+# Qwen3.6 27B + MetaMathQA 70/30 Lazy-Train PCIe-pool peak70 schedule.
+# Select the physical GPU with CUDA_VISIBLE_DEVICES; model.device stays 0 inside the process.
+
+model:
+  name: "/data1/dataarc/models/Qwen3.6-27B"
+  dtype: "bfloat16"
+  device: 0
+  attn_implementation: "sdpa"
+  trust_remote_code: true
+
+dataset:
+  path: "/data2/dataarc/wuxiaojun/RL/MegaTrain/data/metamathqa_modelscope_70_30/train"
+  max_seq_len: 1024
+  num_workers: 0
+  query_field: "query"
+  response_field: "response"
+  template: "qwen3_5_nothink"
+  enable_thinking: false
+  train_on_prompt: false
+
+eval:
+  path: "/data2/dataarc/wuxiaojun/RL/MegaTrain/data/metamathqa_modelscope_70_30/test"
+  interval_epoch_fraction: 0.1
+  batch_size: 72
+  num_workers: 0
+  initial: true
+  initial_sample_fraction: 0.1
+  sample_size: 10000
+  seed: 42
+  max_batches: 0
+
+training:
+  batch_size: 72
+  gradient_accumulation_steps: 1
+  num_steps: 3841
+  learning_rate: 1.0e-5
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+  skip_nonfinite_grad: true
+  nonfinite_grad_abort_after: 3
+  seed: 42
+
+optimizer:
+  type: "deepspeed_adam"
+  beta1: 0.9
+  beta2: 0.999
+  eps: 1.0e-8
+
+memory:
+  checkpoint_interval: 4
+  num_grad_slabs: 12
+  lazy_schedule_path: "/data2/dataarc/wuxiaojun/RL/MegaTrain/schedules/qwen3_6_27b_metamathqa_b72_pyscipopt_peak70_pcie_pool.json"
+  lazy_zero_waste_recompute: true
+
+logging:
+  log_interval: 1
+  enable_timing: true
+  metrics_jsonl: "/data2/dataarc/wuxiaojun/RL/MegaTrain/metrics/qwen3_6_27b_metamathqa_70_30_cpuadam_lazy_peak70_pcie_pool_metrics.jsonl"
+
+output:
+  save_final_model: true
+  final_model_dir: "/data2/dataarc/wuxiaojun/RL/MegaTrain/outputs/qwen3_6_27b_metamathqa_70_30_cpuadam_lazy_peak70_pcie_pool/final_model"
+
+wandb:
+  enabled: true
+  project: "LazyTrain"
+  name: "qwen3.6-27b-metamathqa-70-30-b72-lazy-peak70-pcie-pool"
+  tags:
+    - "qwen3.6-27b"
+    - "metamathqa"
+    - "70-30"
+    - "batch72"
+    - "deepspeed-cpuadam"
+    - "test-as-validation"
+    - "paper-metrics"
+    - "sampled-eval-10k"
+    - "pyscipopt-schedule"
+    - "pcie-pool"
+    - "peak70"
+    - "lazy-zero-waste-recompute"
