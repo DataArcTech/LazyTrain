@@ -52,6 +52,7 @@ setup(
     long_description_content_type="text/markdown",
     url="https://github.com/DLYuanGod/MegaTrain",
     packages=find_packages(include=["infinity", "infinity.*"]),
+    package_data={"infinity": ["csrc/*.cpp"]},
     python_requires=">=3.9",
     install_requires=[
         "torch>=2.0.0",
@@ -60,6 +61,7 @@ setup(
         "psutil>=5.9.0",
         "numpy>=1.20.0",
         "pyyaml>=6.0",
+        "ninja>=1.11.0",
     ],
     extras_require={
         "flash-attn": [

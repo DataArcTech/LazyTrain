@@ -136,10 +136,39 @@ def get_optimizer_type(yaml_config: Dict[str, Any]) -> str:
     """Get optimizer type from YAML config.
 
     Returns:
-        Optimizer type string ('deepspeed_adam' or 'adamw')
+        Optimizer type string ('deepspeed_adam', 'adamw', 'cpu_adamw_8bit', or
+        'hybrid_adamw_8bit')
     """
     optimizer_cfg = yaml_config.get('optimizer', {})
-    return optimizer_cfg.get('type', 'deepspeed_adam')
+    optimizer_type = optimizer_cfg.get('type', 'deepspeed_adam')
+    aliases = {
+        'adamw_8bit': 'cpu_adamw_8bit',
+        'paged_adamw_8bit': 'cpu_adamw_8bit',
+        'bnb_adamw_8bit': 'cpu_adamw_8bit',
+    }
+    return aliases.get(optimizer_type, optimizer_type)
+
+
+def get_optimizer_8bit_fraction(yaml_config: Dict[str, Any]) -> float:
+    """Get the fraction of trainable parameters assigned to 8-bit optimizer state."""
+    optimizer_cfg = yaml_config.get('optimizer', {})
+    return float(optimizer_cfg.get('eight_bit_fraction', 0.0))
+
+
+def get_fast_grad_clip_enabled(
+    yaml_config: Dict[str, Any],
+    optimizer_type: Optional[str] = None,
+) -> bool:
+    """Return whether the faster foreach grad-clip path is enabled.
+
+    Hybrid 8-bit defaults to the fast clip path because its alpha+ experiment is
+    defined as the pair of a small 8-bit slice and faster CPU grad clipping.
+    Other optimizers default to the stable reference clip path.
+    """
+    optimizer_cfg = yaml_config.get('optimizer', {})
+    if optimizer_type is None:
+        optimizer_type = get_optimizer_type(yaml_config)
+    return bool(optimizer_cfg.get('fast_grad_clip', optimizer_type == 'hybrid_adamw_8bit'))
 
 
 def get_num_workers(yaml_config: Dict[str, Any]) -> int:

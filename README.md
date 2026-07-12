@@ -2,7 +2,7 @@
 
 # LAZY-Train
 
-### Limited-resource Allocation for Zero-waste Yield optimization in Large Language Model Training
+### Limited-resource Allocation toward Zero-waste Yield Optimization in Large Language Model Training
 
 
 [![Alpha](https://img.shields.io/badge/status-alpha-orange)](#lazy-train-alpha-qwen36-27b--metamathqa)
@@ -20,7 +20,7 @@
 
 ## What Is LAZY-Train?
 
-LAZY stands for **Limited-resource Allocation for Zero-waste Yield optimization**.
+LAZY stands for **Limited-resource Allocation toward Zero-waste Yield Optimization**.
 
 In plain terms: for a fixed GPU memory cap, batch size, sequence length, CPU RAM,
 and PCIe bandwidth, LAZY-Train asks where each layer's activation should live and
@@ -51,7 +51,9 @@ loss, and EM can be compared under the same data split and optimizer.
 
 - **Optimization-based scheduling** -- Uses a PySCIPOpt schedule to choose GPU checkpoints, CPU activation offload, and recomputation under a peak memory cap
 - **Explicit PCIe modeling** -- Puts activation H2D/D2H and parameter/gradient transfer into the same bandwidth-aware resource model
+- **Compute-communication overlap** -- The core difference from the baseline is to schedule CPU-GPU transfers into GPU compute windows, minimizing exposed communication that would otherwise leave the GPU waiting
 - **Alpha baseline parity** -- Provides matched MegaTrain baseline and LAZY peak70 configs for Qwen3.6-27B / MetaMathQA / batch 72
+- **Alpha+ hybrid 8-bit fast clip** -- Adds a switchable `hybrid_adamw_8bit` experiment version that keeps DeepSpeed CPUAdam as the speed path, assigns a small parameter slice to CPU 8-bit AdamW state, and enables fast foreach grad clipping
 - **Single GPU, Massive Models** -- Train 120B+ models on one GPU by leveraging CPU RAM for parameter storage
 - **Multi-GPU Data Parallelism** -- Scale to multiple GPUs with super-linear speedup via spawn-based workers (no NCCL)
 - **Universal Model Support** -- Any HuggingFace decoder-only model works out of the box via `AutoModelForCausalLM`
@@ -87,10 +89,11 @@ CUDA_VISIBLE_DEVICES=0 bash examples/rl/run_qwen2_5_7b_megatrain.sh
 This alpha compares the MegaTrain baseline against LAZY-Train on the same
 Qwen3.6-27B / MetaMathQA 70-30 setup:
 
-| Run | Config | Runner |
-|:----|:-------|:-------|
-| MegaTrain baseline | `examples/sft/configs/qwen3_6_27b_metamathqa_b72_baseline.yaml` | `scripts/run_qwen3_6_27b_metamathqa_b72_baseline_tmux.sh` |
-| LAZY-Train peak70 | `examples/sft/configs/qwen3_6_27b_metamathqa_b72_lazy_peak70.yaml` | `scripts/run_qwen3_6_27b_metamathqa_b72_lazy_peak70_tmux.sh` |
+| Version | Run | Config | Runner |
+|:--------|:----|:-------|:-------|
+| Baseline | MegaTrain-compatible fixed checkpoint baseline | `examples/sft/configs/qwen3_6_27b_metamathqa_b72_baseline.yaml` | `scripts/run_qwen3_6_27b_metamathqa_b72_baseline_tmux.sh` |
+| Alpha | LAZY-Train peak70 PySCIPOpt schedule | `examples/sft/configs/qwen3_6_27b_metamathqa_b72_lazy_peak70.yaml` | `scripts/run_qwen3_6_27b_metamathqa_b72_lazy_peak70_tmux.sh` |
+| 8bit | LAZY peak70 + hybrid 8-bit + fast grad clip | `examples/sft/configs/qwen3_6_27b_metamathqa_b72_lazy_peak70_hybrid8bit.yaml` | `scripts/run_qwen3_6_27b_metamathqa_b72_lazy_peak70_hybrid8bit_tmux.sh` |
 
 The LAZY schedule used by the alpha run is:
 
@@ -98,7 +101,7 @@ The LAZY schedule used by the alpha run is:
 schedules/qwen3_6_27b_metamathqa_b72_lazy_peak70_pcie_pool.json
 ```
 
-Both runs use:
+The three current comparison runs use:
 
 - Model: `/data1/dataarc/models/Qwen3.6-27B`
 - Dataset split: `data/metamathqa_modelscope_70_30/train` and `data/metamathqa_modelscope_70_30/test`
@@ -107,6 +110,39 @@ Both runs use:
 - Optimizer: DeepSpeed CPUAdam
 - Eval: initial `0.1 * test` before training, then sampled `10000` test examples every `0.1` epoch
 - W&B project: `LazyTrain`
+
+The 8bit version switches are ordinary YAML fields:
+
+```yaml
+optimizer:
+  type: "hybrid_adamw_8bit"  # off: deepspeed_adam; full slow 8-bit: cpu_adamw_8bit
+  eight_bit_fraction: 0.02   # target fraction assigned to CPU 8-bit AdamW state
+  fast_grad_clip: true       # off: false, use stable reference CPU grad clipping
+```
+
+The 8bit config keeps DeepSpeed CPUAdam for almost all parameters, uses a small
+8-bit optimizer-state slice, and enables fast grad clipping. In the GPU2 one-step
+smoke it improved LAZY alpha from `119.18s` to `98.70s` per step and reduced CPU
+RSS from `361.41GB` to `354.33GB`. The full CPU AdamW 8-bit config remains in the
+repo for memory modeling and correctness smoke tests, but it is not the default
+throughput path yet.
+
+Current Qwen3.6-27B / MetaMathQA / batch-72 results are tracked as three
+versions:
+
+| Version | Status | Peak GPU / CPU | Avg step | Avg TFLOPS | Last-100 tokens/s | Test eval loss |
+|:--------|:-------|:---------------|:---------|:-----------|:------------------|:---------------|
+| Baseline | Complete, 3841 steps | `60.40GB / 339.99GB` | `67.451s` | `176.9` | `1075.8` | `0.2854` |
+| Alpha | Partial, 1044/3841 steps | `68.84GB / 362.01GB` | `61.750s` | `193.2` | `1197.9` | `0.1260` at step 768 |
+| 8bit | Complete, 3841 steps | `68.84GB / 360.23GB` | `54.374s` | `219.3` | `1331.8` | `0.1187` |
+
+Compared with the completed baseline, alpha is about `+9.2%` TFLOPS on its
+partial run, and the completed 8bit version is about `+24.0%` TFLOPS. The current
+8bit result means `hybrid_adamw_8bit` with `eight_bit_fraction: 0.02` and
+`fast_grad_clip: true`; it is not the slower full CPU 8-bit AdamW path.
+
+Detailed source files, W&B run IDs, and notes are in
+[`docs/superpowers/specs/2026-07-12-lazy-train-three-versions-results.zh.md`](docs/superpowers/specs/2026-07-12-lazy-train-three-versions-results.zh.md).
 
 Prepare the MetaMathQA 70-30 split if it is not already present:
 
@@ -154,6 +190,39 @@ The runner scripts create timestamped logs, metrics, and final output
 directories. They also export `PATH=.venv/bin:$PATH`, which is required for
 DeepSpeed CPUAdam to find `ninja`.
 
+Run the 8-bit optimizer smoke test:
+
+```bash
+cd /data2/dataarc/wuxiaojun/RL/LazyTrain
+GPU_ID=2 \
+CONFIG=examples/sft/configs/qwen3_6_27b_metamathqa_b72_lazy_peak70_8bitopt_smoke.yaml \
+NUM_STEPS=1 \
+./scripts/run_qwen3_6_27b_metamathqa_b72_lazy_peak70_8bitopt_tmux.sh
+```
+
+The full 8-bit optimizer runner refuses multi-step runs unless
+`ALLOW_SLOW_8BIT_FULL=1` is set. The current CPU 8-bit optimizer saves CPU
+optimizer-state memory and now has a fused C++ kernel, but it is still an
+experimental memory-compression path rather than the default throughput path.
+This guard is intentional so long 8-bit runs are not launched by accident.
+
+Run the hybrid 8-bit smoke test:
+
+```bash
+cd /data2/dataarc/wuxiaojun/RL/LazyTrain
+GPU_ID=2 \
+CONFIG=examples/sft/configs/qwen3_6_27b_metamathqa_b72_lazy_peak70_hybrid8bit_smoke.yaml \
+NUM_STEPS=1 \
+./scripts/run_qwen3_6_27b_metamathqa_b72_lazy_peak70_hybrid8bit_tmux.sh
+```
+
+Run the full 8bit version:
+
+```bash
+cd /data2/dataarc/wuxiaojun/RL/LazyTrain
+GPU_ID=2 ./scripts/run_qwen3_6_27b_metamathqa_b72_lazy_peak70_hybrid8bit_tmux.sh
+```
+
 Final model export happens after `num_steps` finishes. The current alpha configs
 do not save a model at every eval interval.
 
@@ -163,7 +232,8 @@ LAZY-Train models training as a small operations-research problem:
 
 - **Decision variables:** which layer boundaries become checkpoints, which
   checkpoints stay on GPU, which are offloaded to CPU, and where H2D/D2H transfer
-  work is placed.
+  work is placed. The 8-bit optimizer variant also sets the optimizer-state
+  memory mode used when deriving available CPU activation space.
 - **Hard constraints:** peak GPU memory cap, CPU activation capacity, layer order,
   checkpoint reachability, and shared PCIe bandwidth windows.
 - **Objective:** minimize training-step cost from recomputation and exposed
@@ -174,6 +244,26 @@ The alpha schedule is generated with PySCIPOpt and stored as:
 ```bash
 schedules/qwen3_6_27b_metamathqa_b72_lazy_peak70_pcie_pool.json
 ```
+
+The experimental 8-bit optimizer schedule is:
+
+```bash
+schedules/qwen3_6_27b_metamathqa_b72_lazy_peak70_8bitopt_pcie_pool.json
+```
+
+Estimate a new model before training:
+
+```bash
+.venv/bin/python3 scripts/estimate_lazy_train_plan.py \
+  --model /path/to/hf/model-or-config-dir \
+  --gpu-memory-gb 80 \
+  --cpu-memory-budget-gb 360 \
+  --h2d-bandwidth-gbps 12 \
+  --d2h-bandwidth-gbps 12
+```
+
+See `docs/superpowers/specs/2026-07-10-lazy-train-resource-estimator-tool.zh.md`
+for Qwen 27B and GPT-OSS-120B examples.
 
 For the current peak70 alpha, the modeled cap is 70GB on an 80GB H100, leaving
 headroom for allocator fragmentation, kernels, and runtime buffers.
@@ -392,6 +482,7 @@ uv pip install -e .
 uv pip install flash-attn
 uv pip install flash-linear-attention causal-conv1d  # for Qwen3.5 linear attention
 uv pip install deepspeed                              # for CPUAdam optimizer
+uv pip install ninja                                  # for fused CPU 8-bit optimizer JIT builds
 
 # Required for RL (GRPO) training
 uv pip install verl                                   # VERL framework
@@ -414,6 +505,7 @@ uv pip install sglang[all]                            # SGLang rollout engine
 - Install Flash Attention
 - Install `flash-linear-attention` + `causal-conv1d` for Qwen3.5 models
 - Increase `num_workers` for data loading
+- Treat `paged_adamw_8bit` as an experimental LazyTrain CPU optimizer path; it saves CPU state memory and uses a fused C++ CPU kernel when available, but DeepSpeed CPUAdam remains the default speed path
 
 </details>
 
@@ -447,7 +539,7 @@ upstream MegaTrain paper:
 This project benefits from the following open-source works:
 
 - [MegaTrain](https://github.com/DLYuanGod/MegaTrain) -- LAZY-Train is built on top of MegaTrain's RAM-centric, layer-streaming training architecture. We keep MegaTrain as the baseline and extend it with memory/PCIe-aware resource scheduling.
-- [LLaMA-Factory](https://github.com/hiyouga/LLaMA-Factory) -- Our data loading system (`dataset_info.json` registry, alpaca/sharegpt format support) and Qwen SFT template conventions are inspired by LlamaFactory's practical training workflow. Thanks to [@hiyouga](https://github.com/hiyouga) and all contributors.
+- [LLaMA-Factory](https://github.com/hiyouga/LLaMA-Factory) -- Our data loading system (`dataset_info.json` registry, alpaca/sharegpt format support), Qwen SFT template conventions, and optimizer alias names such as `paged_adamw_8bit` are inspired by LlamaFactory's practical training workflow. Thanks to [@hiyouga](https://github.com/hiyouga) and all contributors.
 - [VERL](https://github.com/verl-project/verl) -- RL post-training framework. The inherited MegaTrain engine integrates as a VERL training backend for single-GPU GRPO/PPO/DPO training.
 - [HuggingFace Transformers](https://github.com/huggingface/transformers) -- Universal model loading and native Flash Attention integration.
 - [DeepSpeed](https://github.com/microsoft/DeepSpeed) -- SIMD-accelerated CPUAdam optimizer.

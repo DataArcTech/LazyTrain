@@ -26,6 +26,10 @@ python examples/train.py --config examples/configs/qwen_7b.yaml \
 |:-------|:------|:-------------|:------|
 | `qwen3_6_27b_metamathqa_b72_baseline.yaml` | Qwen3.6 27B | Hybrid (linear+full attn) | Alpha baseline, MetaMathQA 70-30, batch 72 |
 | `qwen3_6_27b_metamathqa_b72_lazy_peak70.yaml` | Qwen3.6 27B | Hybrid (linear+full attn) | Alpha LAZY-Train peak70 schedule, MetaMathQA 70-30, batch 72 |
+| `qwen3_6_27b_metamathqa_b72_lazy_peak70_8bitopt.yaml` | Qwen3.6 27B | Hybrid (linear+full attn) | Experimental full CPU AdamW 8-bit memory-study path |
+| `qwen3_6_27b_metamathqa_b72_lazy_peak70_8bitopt_smoke.yaml` | Qwen3.6 27B | Hybrid (linear+full attn) | One-step smoke config for the experimental CPU AdamW 8-bit path |
+| `qwen3_6_27b_metamathqa_b72_lazy_peak70_hybrid8bit.yaml` | Qwen3.6 27B | Hybrid (linear+full attn) | Alpha+ version: DeepSpeed CPUAdam fast path plus small CPU AdamW 8-bit slice and fast grad clip |
+| `qwen3_6_27b_metamathqa_b72_lazy_peak70_hybrid8bit_smoke.yaml` | Qwen3.6 27B | Hybrid (linear+full attn) | One-step smoke config for the hybrid 8-bit alpha+ path |
 | `qwen_7b.yaml` | Qwen 2.5 7B | Dense | Good for development and testing |
 | `qwen3_8b.yaml` | Qwen 3 8B | Dense | Latest Qwen3 dense model |
 | `qwen3_5_27b.yaml` | Qwen 3.5 27B | Hybrid (linear+full attn) | Requires `flash-linear-attention` |
@@ -65,7 +69,7 @@ training:
   seed: 42
 
 optimizer:
-  type: "deepspeed_adam"                 # deepspeed_adam (fast) or adamw
+  type: "deepspeed_adam"                 # deepspeed_adam, adamw, cpu_adamw_8bit, or hybrid_adamw_8bit
   beta1: 0.9
   beta2: 0.999
   eps: 1.0e-8
@@ -78,6 +82,26 @@ logging:
   log_interval: 1
   enable_timing: true
 ```
+
+Optimizer aliases:
+
+- `paged_adamw_8bit`, `adamw_8bit`, and `bnb_adamw_8bit` map to
+  `cpu_adamw_8bit` for LlamaFactory-style config compatibility.
+- `hybrid_adamw_8bit` is the alpha+ speed path. It is controlled by
+  `optimizer.eight_bit_fraction` and `optimizer.fast_grad_clip`:
+
+```yaml
+optimizer:
+  type: "hybrid_adamw_8bit"
+  eight_bit_fraction: 0.02
+  fast_grad_clip: true
+```
+
+- LazyTrain's 8-bit optimizer is CPU-native because trainable parameters and
+  optimizer steps live in CPU master memory. It uses a fused C++ CPU kernel when
+  `ninja` and a C++ compiler are available, then falls back to the Python
+  reference path if the extension cannot be built. It is currently an
+  experimental memory-compression path, not the default speed path.
 
 ## Custom Configuration
 
@@ -104,4 +128,5 @@ logging:
 
 - **OOM?** Reduce `batch_size`, increase `checkpoint_interval`, reduce `max_seq_len`
 - **Slow?** Use `deepspeed_adam` optimizer, install `flash-attn`, increase `num_workers`
+- **Trying 8-bit optimizer?** Install `ninja`; use `qwen3_6_27b_metamathqa_b72_lazy_peak70_hybrid8bit_smoke.yaml` for the alpha+ path, and `qwen3_6_27b_metamathqa_b72_lazy_peak70_8bitopt_smoke.yaml` only for full 8-bit memory studies. Full multi-step full-8bit runs require `ALLOW_SLOW_8BIT_FULL=1`
 - **Qwen3.5 models?** Install `flash-linear-attention` + `causal-conv1d` for efficient linear attention

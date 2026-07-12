@@ -32,7 +32,20 @@ except ImportError:
     HAS_VLM_CLASS = False
 
 from infinity import CPUMasterModel, ChatDataset, collate_fn
-from infinity.config import load_training_config, load_yaml_config, get_optimizer_type, get_num_workers, CPUMasterConfig
+from infinity.config import (
+    CPUMasterConfig,
+    get_fast_grad_clip_enabled,
+    get_num_workers,
+    get_optimizer_8bit_fraction,
+    get_optimizer_type,
+    load_training_config,
+    load_yaml_config,
+)
+from infinity.optimizer_8bit import (
+    CPUAdamW8bit,
+    DEFAULT_8BIT_BLOCK_SIZE,
+    HybridCPUAdamW8bit,
+)
 
 os.environ['PYTORCH_CUDA_ALLOC_CONF'] = 'expandable_segments:True'
 
@@ -169,6 +182,11 @@ def get_final_model_dir(yaml_config):
 def should_save_final_model(yaml_config, final_model_dir):
     output_cfg = (yaml_config or {}).get("output", {})
     return bool(output_cfg.get("save_final_model", False) or final_model_dir)
+
+
+def get_optimizer_block_size(yaml_config):
+    optimizer_cfg = (yaml_config or {}).get("optimizer", {})
+    return int(optimizer_cfg.get("block_size", DEFAULT_8BIT_BLOCK_SIZE))
 
 
 def sanitize_for_json(value):
@@ -386,6 +404,52 @@ def stable_clip_grad_norm_(named_parameters, max_norm, max_bad_summaries=8):
                 param.grad.detach().mul_(clip_coef)
 
     return total_norm, bad_summaries
+
+
+def fast_clip_grad_norm_(named_parameters, max_norm, max_bad_summaries=8):
+    """Faster CPU grad clipping using foreach kernels when gradients are finite."""
+    params_with_grads = [
+        (name, param) for name, param in named_parameters if param.grad is not None
+    ]
+    if not params_with_grads:
+        return 0.0, []
+    if not hasattr(torch, "_foreach_norm") or not hasattr(torch, "_foreach_mul_"):
+        return stable_clip_grad_norm_(
+            params_with_grads,
+            max_norm,
+            max_bad_summaries=max_bad_summaries,
+        )
+
+    grads = [param.grad.detach() for _, param in params_with_grads]
+    try:
+        per_grad_norms = torch._foreach_norm(grads, 2)
+        total_norm_tensor = torch.linalg.vector_norm(
+            torch.stack([norm.to(dtype=torch.float32) for norm in per_grad_norms]),
+            ord=2,
+            dtype=torch.float32,
+        )
+        total_norm = float(total_norm_tensor.item())
+    except RuntimeError:
+        return stable_clip_grad_norm_(
+            params_with_grads,
+            max_norm,
+            max_bad_summaries=max_bad_summaries,
+        )
+
+    if not math.isfinite(total_norm):
+        _, bad_summaries = stable_clip_grad_norm_(
+            params_with_grads,
+            None,
+            max_bad_summaries=max_bad_summaries,
+        )
+        return total_norm, bad_summaries
+
+    if max_norm is not None and max_norm > 0:
+        clip_coef = max_norm / (total_norm + 1e-6)
+        if clip_coef < 1.0:
+            torch._foreach_mul_(grads, float(clip_coef))
+
+    return total_norm, []
 
 
 def run_eval(model, dataloader, config, is_vlm, step, wandb_run, metrics_file, run_start_time):
@@ -672,6 +736,48 @@ def main():
             weight_decay=config.weight_decay,
             adamw_mode=True
         )
+    elif optimizer_type == "cpu_adamw_8bit":
+        optimizer_block_size = get_optimizer_block_size(yaml_config)
+        logger.info(
+            "Using LazyTrain CPU AdamW 8-bit optimizer "
+            f"(block_size={optimizer_block_size})"
+        )
+        optimizer = CPUAdamW8bit(
+            trainable_params,
+            lr=config.learning_rate,
+            betas=(config.beta1, config.beta2),
+            eps=config.eps,
+            weight_decay=config.weight_decay,
+            block_size=optimizer_block_size,
+        )
+        logger.info(
+            "LazyTrain CPU AdamW 8-bit fused backend: "
+            f"{'available' if optimizer.fused_available else 'unavailable; using Python fallback'}"
+        )
+    elif optimizer_type == "hybrid_adamw_8bit":
+        optimizer_block_size = get_optimizer_block_size(yaml_config)
+        optimizer_8bit_fraction = get_optimizer_8bit_fraction(yaml_config)
+        logger.info(
+            "Using LazyTrain hybrid optimizer: DeepSpeed CPUAdam + CPU AdamW 8-bit "
+            f"(8bit_fraction={optimizer_8bit_fraction:.4f}, block_size={optimizer_block_size})"
+        )
+        optimizer = HybridCPUAdamW8bit(
+            trainable_named_params,
+            eight_bit_fraction=optimizer_8bit_fraction,
+            lr=config.learning_rate,
+            betas=(config.beta1, config.beta2),
+            eps=config.eps,
+            weight_decay=config.weight_decay,
+            block_size=optimizer_block_size,
+        )
+        logger.info(
+            "LazyTrain hybrid optimizer partition: "
+            f"8bit_params={len(optimizer.eight_bit_param_names)} "
+            f"({optimizer.eight_bit_numel / 1e9:.2f}B params), "
+            f"fast_params={len(optimizer.fast_param_names)} "
+            f"({optimizer.fast_numel / 1e9:.2f}B params), "
+            f"8bit_fused={'available' if optimizer.fused_available else 'unavailable'}"
+        )
     else:
         logger.info("Using PyTorch AdamW optimizer")
         optimizer = torch.optim.AdamW(
@@ -681,6 +787,9 @@ def main():
             eps=config.eps,
             weight_decay=config.weight_decay
         )
+
+    log_optimizer_phases = optimizer_type in ("cpu_adamw_8bit", "hybrid_adamw_8bit")
+    fast_grad_clip_enabled = get_fast_grad_clip_enabled(yaml_config, optimizer_type)
 
     # Setup dataset (universal: uses tokenizer's native chat template)
     dataset_kwargs = dict(
@@ -823,13 +932,31 @@ def main():
         grad_norm_is_finite = None
         optimizer_step_taken = False
         skipped_optimizer_step = False
+        grad_clip_time = 0.0
+        optimizer_step_time = 0.0
+        param_sync_time = 0.0
+        zero_grad_time = 0.0
         nonfinite_reason = ""
         nonfinite_grad_summaries = []
         fatal_nonfinite_error = None
         if (step + 1) % config.gradient_accumulation_steps == 0:
-            grad_norm_value, nonfinite_grad_summaries = stable_clip_grad_norm_(
-                trainable_named_params, config.max_grad_norm
-            )
+            if log_optimizer_phases:
+                logger.info(f"optimizer phase start: grad_clip at train step {step + 1}")
+            grad_clip_start = time.perf_counter()
+            if fast_grad_clip_enabled:
+                grad_norm_value, nonfinite_grad_summaries = fast_clip_grad_norm_(
+                    trainable_named_params, config.max_grad_norm
+                )
+            else:
+                grad_norm_value, nonfinite_grad_summaries = stable_clip_grad_norm_(
+                    trainable_named_params, config.max_grad_norm
+                )
+            grad_clip_time = time.perf_counter() - grad_clip_start
+            if log_optimizer_phases:
+                logger.info(
+                    "optimizer phase done: "
+                    f"grad_clip {grad_clip_time:.2f}s at train step {step + 1}"
+                )
             grad_norm_is_finite = math.isfinite(grad_norm_value)
 
             if not loss_is_finite or not grad_norm_is_finite:
@@ -851,8 +978,10 @@ def main():
                 )
                 for summary in nonfinite_grad_summaries:
                     logger.error(f"  Non-finite gradient source: {summary}")
+                zero_grad_start = time.perf_counter()
                 model.zero_grad()
                 optimizer.zero_grad()
+                zero_grad_time = time.perf_counter() - zero_grad_start
 
                 if not config.skip_nonfinite_grad:
                     fatal_nonfinite_error = (
@@ -867,13 +996,39 @@ def main():
                         f"{consecutive_nonfinite_grad_steps} consecutive non-finite optimizer skips"
                     )
             else:
+                if log_optimizer_phases:
+                    logger.info(f"optimizer phase start: optimizer.step at train step {step + 1}")
+                optimizer_start = time.perf_counter()
                 optimizer.step()
+                optimizer_step_time = time.perf_counter() - optimizer_start
+                if log_optimizer_phases:
+                    logger.info(
+                        "optimizer phase done: "
+                        f"optimizer.step {optimizer_step_time:.2f}s at train step {step + 1}"
+                    )
+                    logger.info(f"optimizer phase start: param sync at train step {step + 1}")
+                sync_start = time.perf_counter()
                 model._sync_params_to_gpu()
+                param_sync_time = time.perf_counter() - sync_start
+                if log_optimizer_phases:
+                    logger.info(
+                        "optimizer phase done: "
+                        f"param sync {param_sync_time:.2f}s at train step {step + 1}"
+                    )
                 optimizer_steps += 1
                 consecutive_nonfinite_grad_steps = 0
                 optimizer_step_taken = True
+                if log_optimizer_phases:
+                    logger.info(f"optimizer phase start: zero_grad at train step {step + 1}")
+                zero_grad_start = time.perf_counter()
                 model.zero_grad()
                 optimizer.zero_grad()
+                zero_grad_time = time.perf_counter() - zero_grad_start
+                if log_optimizer_phases:
+                    logger.info(
+                        "optimizer phase done: "
+                        f"zero_grad {zero_grad_time:.2f}s at train step {step + 1}"
+                    )
 
         step_time = time.perf_counter() - start_time
 
@@ -907,6 +1062,13 @@ def main():
             logger.info(f"Step {step+1}/{config.num_steps} | Loss {loss_val:.4f} | Avg {avg_loss:.4f}")
             logger.info(f"  Time: {step_time:.2f}s | Tokens/s {tps:.1f} | TFLOPS {tflops:.1f}")
             logger.info(f"  FWD: {fwd_time:.2f}s | BWD: {bwd_time:.2f}s")
+            logger.info(
+                "  OPT: "
+                f"grad_clip {grad_clip_time:.2f}s | "
+                f"step {optimizer_step_time:.2f}s | "
+                f"sync {param_sync_time:.2f}s | "
+                f"zero_grad {zero_grad_time:.2f}s"
+            )
             logger.info(f"  GPU: {gpu_mem:.2f}GB peak (alloc {mem_alloc:.2f}GB / reserved {mem_reserved:.2f}GB)")
             logger.info(f"  CPU: {cpu_mem:.2f}GB")
 
@@ -951,6 +1113,10 @@ def main():
                 "tflops": tflops,
                 "forward_sec": fwd_time,
                 "backward_sec": bwd_time,
+                "grad_clip_sec": grad_clip_time,
+                "optimizer_step_sec": optimizer_step_time,
+                "param_sync_sec": param_sync_time,
+                "zero_grad_sec": zero_grad_time,
                 "gpu_peak_gb": gpu_mem,
                 "gpu_allocated_gb": mem_alloc,
                 "gpu_reserved_gb": mem_reserved,
@@ -980,6 +1146,10 @@ def main():
                     "train/tokens_per_sec": tps,
                     "train/samples_per_sec": config.batch_size / step_time,
                     "train/tflops": tflops,
+                    "train/grad_clip_sec": grad_clip_time,
+                    "train/optimizer_step_sec": optimizer_step_time,
+                    "train/param_sync_sec": param_sync_time,
+                    "train/zero_grad_sec": zero_grad_time,
                     "train/optimizer_step": int(optimizer_step_taken),
                     "train/optimizer_steps": optimizer_steps,
                     "train/skipped_optimizer_step": int(skipped_optimizer_step),

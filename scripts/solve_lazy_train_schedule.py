@@ -8,6 +8,10 @@ from pathlib import Path
 
 from transformers import AutoConfig
 
+from infinity.optimizer_8bit import (
+    DEFAULT_8BIT_BLOCK_SIZE,
+    estimate_adamw_state_bytes,
+)
 from infinity.scheduler.lazy_train import (
     save_lazy_train_schedule,
     solve_lazy_activation_schedule,
@@ -33,6 +37,29 @@ def parse_args():
     )
     parser.add_argument("--max-segment-layers", type=int, default=4)
     parser.add_argument("--cpu-activation-budget-gb", type=float, default=0.0)
+    parser.add_argument(
+        "--cpu-memory-budget-gb",
+        type=float,
+        default=0.0,
+        help="Total CPU budget for params + grads + optimizer states + CPU activations; disabled when <= 0",
+    )
+    parser.add_argument(
+        "--optimizer-state-mode",
+        choices=("fp32_adam", "8bit_adam", "hybrid_8bit_adam"),
+        default="fp32_adam",
+    )
+    parser.add_argument("--optimizer-block-size", type=int, default=DEFAULT_8BIT_BLOCK_SIZE)
+    parser.add_argument(
+        "--optimizer-8bit-fraction",
+        type=float,
+        default=-1.0,
+        help="Fraction of parameters assigned to 8-bit optimizer state; negative lets the throughput model choose it for hybrid_8bit_adam",
+    )
+    parser.add_argument("--optimizer-alpha-step-sec", type=float, default=119.18)
+    parser.add_argument("--optimizer-fast-grad-clip-saving-sec", type=float, default=18.0)
+    parser.add_argument("--optimizer-full-8bit-extra-step-sec", type=float, default=123.0)
+    parser.add_argument("--optimizer-max-8bit-fraction", type=float, default=1.0)
+    parser.add_argument("--cpu-extra-overhead-gb", type=float, default=0.0)
     parser.add_argument("--activation-h2d-bandwidth-gbps", type=float, default=12.0)
     parser.add_argument("--activation-d2h-bandwidth-gbps", type=float, default=12.0)
     parser.add_argument("--offload-exposed-fraction", type=float, default=1.0)
@@ -114,6 +141,121 @@ def estimate_transformer_layer_param_bytes(text_config, dtype_bytes: int) -> int
     return int((attention_params + mlp_params + norm_params) * dtype_bytes)
 
 
+def estimate_optimizer_state_bytes(
+    num_params: int,
+    *,
+    mode: str = "fp32_adam",
+    block_size: int = DEFAULT_8BIT_BLOCK_SIZE,
+    eight_bit_fraction: float = 1.0,
+) -> int:
+    """Expose optimizer-state memory estimation for scheduler tests and reports."""
+    return estimate_adamw_state_bytes(
+        num_params,
+        mode=mode,
+        block_size=block_size,
+        eight_bit_fraction=eight_bit_fraction,
+    )
+
+
+def solve_hybrid_optimizer_fraction(
+    *,
+    alpha_step_sec: float,
+    fast_grad_clip_saving_sec: float,
+    full_8bit_extra_step_sec: float,
+    max_fraction: float,
+) -> dict:
+    """Choose the largest 8-bit fraction that does not exceed alpha step time."""
+    max_fraction = min(1.0, max(0.0, max_fraction))
+    if full_8bit_extra_step_sec <= 0:
+        return {
+            "eight_bit_fraction": max_fraction,
+            "estimated_step_sec": max(0.0, alpha_step_sec - fast_grad_clip_saving_sec),
+            "solver": "closed_form",
+        }
+
+    try:
+        from pyscipopt import Model
+
+        model = Model("hybrid_optimizer_fraction")
+        model.hideOutput()
+        fraction = model.addVar("eight_bit_fraction", lb=0.0, ub=max_fraction)
+        estimated_step_sec = alpha_step_sec - fast_grad_clip_saving_sec + (
+            full_8bit_extra_step_sec * fraction
+        )
+        model.addCons(estimated_step_sec <= alpha_step_sec)
+        model.setObjective(fraction, "maximize")
+        model.optimize()
+        selected_fraction = float(model.getVal(fraction))
+        solver = "pyscipopt"
+    except Exception:
+        selected_fraction = min(max_fraction, fast_grad_clip_saving_sec / full_8bit_extra_step_sec)
+        solver = "closed_form"
+
+    estimated_step = alpha_step_sec - fast_grad_clip_saving_sec + (
+        full_8bit_extra_step_sec * selected_fraction
+    )
+    return {
+        "eight_bit_fraction": selected_fraction,
+        "estimated_step_sec": estimated_step,
+        "solver": solver,
+    }
+
+
+def estimate_model_param_count(text_config) -> int:
+    """Estimate trainable language-model parameters from a HuggingFace text config."""
+    hidden_size = int(getattr(text_config, "hidden_size"))
+    vocab_size = int(getattr(text_config, "vocab_size"))
+    num_layers = int(getattr(text_config, "num_hidden_layers"))
+    intermediate_size = int(getattr(text_config, "intermediate_size"))
+    num_attention_heads = int(getattr(text_config, "num_attention_heads"))
+    num_key_value_heads = int(
+        getattr(text_config, "num_key_value_heads", num_attention_heads)
+    )
+    head_dim = int(getattr(text_config, "head_dim", hidden_size // num_attention_heads))
+    kv_size = num_key_value_heads * head_dim
+
+    attention_params = (
+        hidden_size * hidden_size
+        + hidden_size * kv_size
+        + hidden_size * kv_size
+        + hidden_size * hidden_size
+    )
+    mlp_params = 3 * hidden_size * intermediate_size
+    layer_norm_params = 2 * hidden_size
+    per_layer_params = attention_params + mlp_params + layer_norm_params
+
+    embedding_params = vocab_size * hidden_size
+    final_norm_params = hidden_size
+    lm_head_params = 0 if bool(getattr(text_config, "tie_word_embeddings", False)) else vocab_size * hidden_size
+    return int(embedding_params + num_layers * per_layer_params + final_norm_params + lm_head_params)
+
+
+def compute_cpu_activation_budget_bytes(
+    *,
+    cpu_memory_budget_gb: float,
+    num_params: int,
+    param_dtype_bytes: int,
+    optimizer_state_mode: str,
+    optimizer_block_size: int = DEFAULT_8BIT_BLOCK_SIZE,
+    optimizer_8bit_fraction: float = 1.0,
+    cpu_extra_overhead_gb: float = 0.0,
+) -> int:
+    """Derive CPU activation budget after params, grads, and optimizer states."""
+    if cpu_memory_budget_gb <= 0:
+        return 0
+    total_budget = int(cpu_memory_budget_gb * 1024**3)
+    param_bytes = int(num_params) * int(param_dtype_bytes)
+    grad_bytes = param_bytes
+    optimizer_bytes = estimate_adamw_state_bytes(
+        int(num_params),
+        mode=optimizer_state_mode,
+        block_size=optimizer_block_size,
+        eight_bit_fraction=optimizer_8bit_fraction,
+    )
+    overhead_bytes = int(max(0.0, cpu_extra_overhead_gb) * 1024**3)
+    return max(0, total_budget - param_bytes - grad_bytes - optimizer_bytes - overhead_bytes)
+
+
 def main():
     args = parse_args()
     hf_config = AutoConfig.from_pretrained(args.model, trust_remote_code=args.trust_remote_code)
@@ -182,11 +324,42 @@ def main():
             int(estimated_layer_param_bytes * max(0.0, args.grad_d2h_multiplier))
             for _ in range(num_layers)
         ]
-    cpu_activation_budget_bytes = (
-        None
-        if args.cpu_activation_budget_gb <= 0
-        else int(args.cpu_activation_budget_gb * 1024**3)
+    estimated_model_params = estimate_model_param_count(text_config)
+    optimizer_fraction_result = None
+    optimizer_8bit_fraction = args.optimizer_8bit_fraction
+    if args.optimizer_state_mode == "fp32_adam":
+        optimizer_8bit_fraction = 0.0
+    elif args.optimizer_state_mode == "8bit_adam":
+        optimizer_8bit_fraction = 1.0
+    elif optimizer_8bit_fraction < 0.0:
+        optimizer_fraction_result = solve_hybrid_optimizer_fraction(
+            alpha_step_sec=args.optimizer_alpha_step_sec,
+            fast_grad_clip_saving_sec=args.optimizer_fast_grad_clip_saving_sec,
+            full_8bit_extra_step_sec=args.optimizer_full_8bit_extra_step_sec,
+            max_fraction=args.optimizer_max_8bit_fraction,
+        )
+        optimizer_8bit_fraction = optimizer_fraction_result["eight_bit_fraction"]
+    optimizer_8bit_fraction = min(1.0, max(0.0, optimizer_8bit_fraction))
+    estimated_optimizer_state_bytes = estimate_adamw_state_bytes(
+        estimated_model_params,
+        mode=args.optimizer_state_mode,
+        block_size=args.optimizer_block_size,
+        eight_bit_fraction=optimizer_8bit_fraction,
     )
+    derived_cpu_activation_budget_bytes = compute_cpu_activation_budget_bytes(
+        cpu_memory_budget_gb=args.cpu_memory_budget_gb,
+        num_params=estimated_model_params,
+        param_dtype_bytes=args.dtype_bytes,
+        optimizer_state_mode=args.optimizer_state_mode,
+        optimizer_block_size=args.optimizer_block_size,
+        optimizer_8bit_fraction=optimizer_8bit_fraction,
+        cpu_extra_overhead_gb=args.cpu_extra_overhead_gb,
+    )
+    cpu_activation_budget_bytes = None
+    if args.cpu_activation_budget_gb > 0:
+        cpu_activation_budget_bytes = int(args.cpu_activation_budget_gb * 1024**3)
+    elif args.cpu_memory_budget_gb > 0:
+        cpu_activation_budget_bytes = derived_cpu_activation_budget_bytes
 
     schedule = solve_lazy_activation_schedule(
         num_layers=num_layers,
@@ -227,6 +400,28 @@ def main():
         "modeled_peak_cap_gb": modeled_peak_cap_gb,
         "activation_budget_gb": activation_budget_bytes / 1024**3,
         "cpu_activation_budget_gb": args.cpu_activation_budget_gb,
+        "cpu_memory_budget_gb": args.cpu_memory_budget_gb,
+        "cpu_extra_overhead_gb": args.cpu_extra_overhead_gb,
+        "optimizer_state_mode": args.optimizer_state_mode,
+        "optimizer_block_size": args.optimizer_block_size,
+        "optimizer_8bit_fraction": optimizer_8bit_fraction,
+        "optimizer_fraction_result": optimizer_fraction_result,
+        "optimizer_alpha_step_sec": args.optimizer_alpha_step_sec,
+        "optimizer_fast_grad_clip_saving_sec": args.optimizer_fast_grad_clip_saving_sec,
+        "optimizer_full_8bit_extra_step_sec": args.optimizer_full_8bit_extra_step_sec,
+        "optimizer_max_8bit_fraction": args.optimizer_max_8bit_fraction,
+        "estimated_model_params": estimated_model_params,
+        "estimated_param_bytes": estimated_model_params * args.dtype_bytes,
+        "estimated_grad_bytes": estimated_model_params * args.dtype_bytes,
+        "estimated_optimizer_state_bytes": estimated_optimizer_state_bytes,
+        "estimated_optimizer_state_gb": estimated_optimizer_state_bytes / 1024**3,
+        "estimated_hybrid_step_sec": (
+            args.optimizer_alpha_step_sec
+            - args.optimizer_fast_grad_clip_saving_sec
+            + args.optimizer_full_8bit_extra_step_sec * optimizer_8bit_fraction
+        ),
+        "derived_cpu_activation_budget_bytes": derived_cpu_activation_budget_bytes,
+        "derived_cpu_activation_budget_gb": derived_cpu_activation_budget_bytes / 1024**3,
         "activation_h2d_bandwidth_gbps": args.activation_h2d_bandwidth_gbps,
         "activation_d2h_bandwidth_gbps": args.activation_d2h_bandwidth_gbps,
         "offload_exposed_fraction": args.offload_exposed_fraction,
@@ -288,8 +483,18 @@ def main():
         "checkpoints": schedule.checkpoints,
         "objective_value": schedule.objective_value,
         "activation_budget_gb": activation_budget_bytes / 1024**3,
+        "cpu_activation_budget_gb": (
+            cpu_activation_budget_bytes / 1024**3
+            if cpu_activation_budget_bytes is not None
+            else None
+        ),
         "modeled_peak_cap_gb": modeled_peak_cap_gb,
         "peak_cap_gb": args.peak_cap_gb,
+        "optimizer_state_mode": args.optimizer_state_mode,
+        "optimizer_8bit_fraction": optimizer_8bit_fraction,
+        "estimated_optimizer_state_gb": estimated_optimizer_state_bytes / 1024**3,
+        "estimated_hybrid_step_sec": metadata.get("estimated_hybrid_step_sec"),
+        "derived_cpu_activation_budget_gb": derived_cpu_activation_budget_bytes / 1024**3,
         "cpu_offload_cost_ms": cpu_offload_cost,
         "overlap_aware_offload": schedule.metadata.get("overlap_aware_offload"),
         "exposed_activation_comm_ms": schedule.metadata.get("exposed_activation_comm_ms"),
