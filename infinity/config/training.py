@@ -33,6 +33,10 @@ class CPUMasterConfig:
         num_grad_slabs: Number of gradient slab buffers (>= 2 * checkpoint_interval recommended)
         lazy_schedule_path: Path to PySCIPOpt-generated LAZY-Train schedule JSON
         lazy_zero_waste_recompute: Skip checkpoint-block recompute whose result is not consumed by backward
+        lazy_nvme_offload_dir: Directory used for experimental NVMe activation spills
+        lazy_nvme_mode: NVMe activation path: "gds" for cuFile direct IO or "cpu_staging"
+        lazy_nvme_prefetch_distance: Backward block lookahead distance for NVMe activation reads
+        lazy_nvme_gds_staging: Experimental reusable GPU staging buffer for GDS writes
         attn_implementation: Attention implementation ("flash_attention_2", "sdpa", "eager")
         trust_remote_code: Trust remote code when loading HF models
         system_prompt: Optional system prompt for chat dataset (empty = no system message)
@@ -99,6 +103,10 @@ class CPUMasterConfig:
     num_grad_slabs: int = 12
     lazy_schedule_path: str = ""
     lazy_zero_waste_recompute: bool = False
+    lazy_nvme_offload_dir: str = ""
+    lazy_nvme_mode: str = "gds"
+    lazy_nvme_prefetch_distance: int = 0
+    lazy_nvme_gds_staging: bool = False
 
     # Logging
     log_interval: int = 1
@@ -139,3 +147,7 @@ class CPUMasterConfig:
                 f"attn_implementation must be one of {valid_attn}, "
                 f"got '{self.attn_implementation}'"
             )
+
+        from infinity.nvme_gds import validate_nvme_mode
+
+        self.lazy_nvme_mode = validate_nvme_mode(self.lazy_nvme_mode)

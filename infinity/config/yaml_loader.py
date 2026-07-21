@@ -110,6 +110,10 @@ def yaml_to_training_config(yaml_config: Dict[str, Any]) -> CPUMasterConfig:
         num_grad_slabs=memory_cfg.get('num_grad_slabs', 12),
         lazy_schedule_path=memory_cfg.get('lazy_schedule_path', ''),
         lazy_zero_waste_recompute=memory_cfg.get('lazy_zero_waste_recompute', False),
+        lazy_nvme_offload_dir=memory_cfg.get('lazy_nvme_offload_dir', ''),
+        lazy_nvme_mode=memory_cfg.get('lazy_nvme_mode', 'gds'),
+        lazy_nvme_prefetch_distance=memory_cfg.get('lazy_nvme_prefetch_distance', 0),
+        lazy_nvme_gds_staging=memory_cfg.get('lazy_nvme_gds_staging', False),
 
         # Logging
         log_interval=logging_cfg.get('log_interval', 1),

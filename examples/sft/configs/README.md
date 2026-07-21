@@ -30,6 +30,10 @@ python examples/train.py --config examples/configs/qwen_7b.yaml \
 | `qwen3_6_27b_metamathqa_b72_lazy_peak70_8bitopt_smoke.yaml` | Qwen3.6 27B | Hybrid (linear+full attn) | One-step smoke config for the experimental CPU AdamW 8-bit path |
 | `qwen3_6_27b_metamathqa_b72_lazy_peak70_hybrid8bit.yaml` | Qwen3.6 27B | Hybrid (linear+full attn) | Alpha+ version: DeepSpeed CPUAdam fast path plus small CPU AdamW 8-bit slice and fast grad clip |
 | `qwen3_6_27b_metamathqa_b72_lazy_peak70_hybrid8bit_smoke.yaml` | Qwen3.6 27B | Hybrid (linear+full attn) | One-step smoke config for the hybrid 8-bit alpha+ path |
+| `qwen3_6_27b_metamathqa_b72_lazy_peak70_nvme.yaml` | Qwen3.6 27B | Hybrid (linear+full attn) | NVMe/v5 default: 8bit_optim settings plus CPU15/NVMe1 refhybrid-path schedule, `lazy_nvme_mode=gds`, conservative prefetch0 synchronous GDS reloads |
+| `qwen3_6_27b_metamathqa_b72_lazy_peak70_nvme_cpu14.yaml` | Qwen3.6 27B | Hybrid (linear+full attn) | Explicit alias for the NVMe/v3 CPU14/refhybrid full-run config |
+| `qwen3_6_27b_metamathqa_b72_lazy_peak70_nvme_smoke.yaml` | Qwen3.6 27B | Hybrid (linear+full attn) | Smoke config for the NVMe/v5 CPU15/refhybrid GDS path |
+| `qwen3_6_27b_metamathqa_b72_lazy_peak70_nvme_cpu14_smoke.yaml` | Qwen3.6 27B | Hybrid (linear+full attn) | Explicit alias for the NVMe/v3 CPU14/refhybrid smoke config |
 | `qwen_7b.yaml` | Qwen 2.5 7B | Dense | Good for development and testing |
 | `qwen3_8b.yaml` | Qwen 3 8B | Dense | Latest Qwen3 dense model |
 | `qwen3_5_27b.yaml` | Qwen 3.5 27B | Hybrid (linear+full attn) | Requires `flash-linear-attention` |

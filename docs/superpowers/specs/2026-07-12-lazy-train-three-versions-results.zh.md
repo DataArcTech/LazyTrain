@@ -135,6 +135,35 @@ LazyTrain 仓库里。以后新增实验应该统一写到 `/data2/dataarc/wuxia
    后续可以统一重跑生成式 EM。
 3. 当前表格重点记录 runtime 指标和 eval loss / ppl；论文报告里的最终 EM 需要单独补齐。
 
+## 未来 v4：Muon-offload 方向
+
+第四个版本先放入未来计划，不进入当前实现。Muon 的吸引力在于 optimizer state 比 Adam 系列少：
+AdamW 需要一阶矩和二阶矩两个状态，Muon 对适合的 hidden matrix 参数主要维护 momentum buffer。
+但 Muon 的 Newton-Schulz orthogonalization 很吃矩阵计算，本质上是用额外计算换 optimizer-state
+显存/内存。对 LazyTrain 当前 CPU-master 路线来说，如果照着 CPUAdam 做一个 CPU-native
+`CPUMuon`，大概率会很慢，因为最重的 orthogonalization 会落到 CPU 上。
+
+这一版如果以后做，开头就应该按下面这个资源调度问题来定义：
+
+```text
+Muon NS orthogonalization = 新的 GPU compute task
+参数/梯度/momentum 搬运 = PCIe/NVLink communication task
+目标 = 把通信藏进 GPU compute window，同时别让 NS 抢占关键 forward/backward 路径太多
+```
+
+更合理的未来路线是 `muon-offload`：
+
+```text
+DeepSpeed-native Muon + ZeRO/offload smoke
+先验证 DeepSpeed 自己的 GPU/ZeRO 路径能否跑通，再决定是否值得接入 LazyTrain 调度器。
+```
+
+大白话：Muon 不是 CPUAdam 的简单替代品。CPUAdam 是在 CPU 上高效做 Adam 更新；Muon 则需要
+把矩阵 update 做正交化，最好让 GPU 或 DeepSpeed ZeRO 内部机制处理。若未来要把 Muon 变成
+LazyTrain 的正式版本，需要更精细地控制 GPU-CPU 通信：哪些参数/梯度/动量留 GPU，哪些 offload
+到 CPU，Newton-Schulz 计算什么时候做，怎样和 layer streaming、activation offload、参数 H2D
+overlap。否则可能省了一部分 CPU/GPU state，却把 step time 花在 CPU 矩阵计算或额外搬运上。
+
 ## 当前结论
 
 在当前已有结果里，`8bit` 是最好的完整版本：平均 `219.3 TFLOPS`，比 baseline 的

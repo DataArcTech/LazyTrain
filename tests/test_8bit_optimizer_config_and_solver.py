@@ -1,5 +1,9 @@
 """Tests for 8-bit optimizer config aliases and scheduler memory metadata."""
 
+from pathlib import Path
+
+import yaml
+
 from scripts.solve_lazy_train_schedule import (
     compute_cpu_activation_budget_bytes,
     estimate_model_param_count,
@@ -10,6 +14,7 @@ from infinity.config.yaml_loader import (
     get_fast_grad_clip_enabled,
     get_optimizer_8bit_fraction,
     get_optimizer_type,
+    yaml_to_training_config,
 )
 
 
@@ -36,6 +41,63 @@ def test_hybrid_8bit_fast_grad_clip_config_switches_are_public():
     assert get_fast_grad_clip_enabled(disabled_cfg) is False
     assert get_optimizer_8bit_fraction(deepspeed_cfg) == 0.0
     assert get_fast_grad_clip_enabled(deepspeed_cfg) is False
+
+
+def test_lazy_nvme_mode_config_defaults_to_gds_and_accepts_cpu_staging():
+    base = {
+        "model": {"name": "dummy"},
+        "dataset": {"path": "dummy"},
+        "memory": {"lazy_nvme_offload_dir": "/tmp/lazytrain-nvme"},
+    }
+    assert yaml_to_training_config(base).lazy_nvme_mode == "gds"
+
+    cpu_staging = {
+        "model": {"name": "dummy"},
+        "dataset": {"path": "dummy"},
+        "memory": {
+            "lazy_nvme_offload_dir": "/tmp/lazytrain-nvme",
+            "lazy_nvme_mode": "cpu_staging",
+        },
+    }
+    assert yaml_to_training_config(cpu_staging).lazy_nvme_mode == "cpu_staging"
+
+
+def test_lazy_nvme_prefetch_distance_defaults_and_can_be_configured():
+    base = {
+        "model": {"name": "dummy"},
+        "dataset": {"path": "dummy"},
+        "memory": {},
+    }
+    assert yaml_to_training_config(base).lazy_nvme_prefetch_distance == 0
+
+    configured = {
+        "model": {"name": "dummy"},
+        "dataset": {"path": "dummy"},
+        "memory": {"lazy_nvme_prefetch_distance": 4},
+    }
+    assert yaml_to_training_config(configured).lazy_nvme_prefetch_distance == 4
+
+
+def test_nvme_experiment_config_defaults_to_conservative_no_prefetch():
+    config_path = Path("examples/sft/configs/qwen3_6_27b_metamathqa_b72_lazy_peak70_nvme.yaml")
+    config = yaml.safe_load(config_path.read_text())
+
+    assert config["memory"]["lazy_nvme_prefetch_distance"] == 0
+
+
+def test_lazy_nvme_mode_config_rejects_unknown_mode():
+    bad = {
+        "model": {"name": "dummy"},
+        "dataset": {"path": "dummy"},
+        "memory": {"lazy_nvme_mode": "silent_cpu_fallback"},
+    }
+
+    try:
+        yaml_to_training_config(bad)
+    except ValueError as exc:
+        assert "lazy_nvme_mode" in str(exc)
+    else:
+        raise AssertionError("unknown lazy_nvme_mode must fail fast")
 
 
 def test_estimate_model_param_count_includes_embeddings_layers_norm_and_untied_head():

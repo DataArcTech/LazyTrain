@@ -1,6 +1,6 @@
 # LAZY-Train Design
 
-Title: LAZY-Train: Limited-Resource Allocation for Zero-Waste Yield Optimization in Large Language Model Training
+Title: LAZY-Train: Limited-resource Allocation toward Zero-waste Yield Optimization in Large Language Model Training
 
 ## Status
 
@@ -210,4 +210,3 @@ GPU7 should not be used for throughput comparisons until its thermal throttling 
 1. Should version 1 optimize only activation placement, or also parameter residency window size?
 2. Should CPU activation offload be enabled in the first version, or modeled first and executed second?
 3. Should the first implementation target a healthy replacement GPU for fair throughput comparison, or run only short correctness smoke tests until GPU7 is repaired?
-

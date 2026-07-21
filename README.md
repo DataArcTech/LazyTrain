@@ -51,6 +51,7 @@ loss, and EM can be compared under the same data split and optimizer.
 
 - **Optimization-based scheduling** -- Uses a PySCIPOpt schedule to choose GPU checkpoints, CPU activation offload, and recomputation under a peak memory cap
 - **Explicit PCIe modeling** -- Puts activation H2D/D2H and parameter/gradient transfer into the same bandwidth-aware resource model
+- **NVMe third-tier scheduling** -- Adds an experimental GPU/CPU/NVMe/recompute MIP path for cases where CPU activation space is capped and colder activations can spill to local NVMe SSD
 - **Compute-communication overlap** -- The core difference from the baseline is to schedule CPU-GPU transfers into GPU compute windows, minimizing exposed communication that would otherwise leave the GPU waiting
 - **Alpha baseline parity** -- Provides matched MegaTrain baseline and LAZY peak70 configs for Qwen3.6-27B / MetaMathQA / batch 72
 - **Alpha+ hybrid 8-bit fast clip** -- Adds a switchable `hybrid_adamw_8bit` experiment version that keeps DeepSpeed CPUAdam as the speed path, assigns a small parameter slice to CPU 8-bit AdamW state, and enables fast foreach grad clipping
@@ -93,7 +94,8 @@ Qwen3.6-27B / MetaMathQA 70-30 setup:
 |:--------|:----|:-------|:-------|
 | Baseline | MegaTrain-compatible fixed checkpoint baseline | `examples/sft/configs/qwen3_6_27b_metamathqa_b72_baseline.yaml` | `scripts/run_qwen3_6_27b_metamathqa_b72_baseline_tmux.sh` |
 | Alpha | LAZY-Train peak70 PySCIPOpt schedule | `examples/sft/configs/qwen3_6_27b_metamathqa_b72_lazy_peak70.yaml` | `scripts/run_qwen3_6_27b_metamathqa_b72_lazy_peak70_tmux.sh` |
-| 8bit | LAZY peak70 + hybrid 8-bit + fast grad clip | `examples/sft/configs/qwen3_6_27b_metamathqa_b72_lazy_peak70_hybrid8bit.yaml` | `scripts/run_qwen3_6_27b_metamathqa_b72_lazy_peak70_hybrid8bit_tmux.sh` |
+| 8bit_optim | LAZY peak70 + hybrid 8-bit + fast grad clip | `examples/sft/configs/qwen3_6_27b_metamathqa_b72_lazy_peak70_hybrid8bit.yaml` | `scripts/run_qwen3_6_27b_metamathqa_b72_lazy_peak70_8bit_optim_tmux.sh` |
+| NVMe/v5 | 8bit_optim + GPU/CPU/NVMe/recompute MIP with cuFile/GDS activation spills; default schedule is CPU15/NVMe1 with the refhybrid path locked and conservative GDS prefetch0 reloads | `examples/sft/configs/qwen3_6_27b_metamathqa_b72_lazy_peak70_nvme.yaml` | `scripts/run_qwen3_6_27b_metamathqa_b72_lazy_peak70_nvme_tmux.sh` |
 
 The LAZY schedule used by the alpha run is:
 
@@ -101,17 +103,17 @@ The LAZY schedule used by the alpha run is:
 schedules/qwen3_6_27b_metamathqa_b72_lazy_peak70_pcie_pool.json
 ```
 
-The three current comparison runs use:
+The four current comparison versions use:
 
 - Model: `/data1/dataarc/models/Qwen3.6-27B`
 - Dataset split: `data/metamathqa_modelscope_70_30/train` and `data/metamathqa_modelscope_70_30/test`
 - Batch size: `72`
 - Sequence length: `1024`
-- Optimizer: DeepSpeed CPUAdam
+- Optimizer: DeepSpeed CPUAdam for baseline/alpha; hybrid DeepSpeed CPUAdam + small CPU 8-bit AdamW slice for `8bit_optim` and `NVMe`
 - Eval: initial `0.1 * test` before training, then sampled `10000` test examples every `0.1` epoch
 - W&B project: `LazyTrain`
 
-The 8bit version switches are ordinary YAML fields:
+The 8bit_optim version switches are ordinary YAML fields:
 
 ```yaml
 optimizer:
@@ -120,29 +122,67 @@ optimizer:
   fast_grad_clip: true       # off: false, use stable reference CPU grad clipping
 ```
 
-The 8bit config keeps DeepSpeed CPUAdam for almost all parameters, uses a small
+The 8bit_optim config keeps DeepSpeed CPUAdam for almost all parameters, uses a small
 8-bit optimizer-state slice, and enables fast grad clipping. In the GPU2 one-step
 smoke it improved LAZY alpha from `119.18s` to `98.70s` per step and reduced CPU
 RSS from `361.41GB` to `354.33GB`. The full CPU AdamW 8-bit config remains in the
 repo for memory modeling and correctness smoke tests, but it is not the default
 throughput path yet.
 
-Current Qwen3.6-27B / MetaMathQA / batch-72 results are tracked as three
-versions:
+The NVMe config inherits the `8bit_optim` training settings and changes the
+activation storage tier. The default NVMe/v5 schedule keeps the modeled `peak70`
+GPU cap, caps CPU activation storage at `15GB`, gives NVMe activation storage
+`32GB`, uses `lazy_nvme_mode: gds`, and selects `30` GPU checkpoints, `21`
+CPU-offload checkpoints, and `1` NVMe-offload checkpoint with zero modeled
+exposed PCIe/NVMe communication. v5 also locks the already-measured fast
+hybrid8bit recompute path and GPU checkpoint set, then lets PySCIPOpt solve only
+the CPU-vs-NVMe tier placement. In plain language: keep the fast path and use
+NVMe only as a fallback tier when CPU activation budget is tight. Runtime NVMe
+reloads now default to `lazy_nvme_prefetch_distance: 0`. A prefetch2 probe was
+fast in a short smoke but produced `grad_norm=nan` at step 6 in the GPU3 full
+run, so the stable default is the synchronous GDS read path. The run script
+uses a per-run NVMe offload directory, removes that directory on exit by default,
+and runs a safe stale-directory cleanup for old per-run directories before launch.
+Cleanup logs are written beside the training log as `<run>.log.cleanup`.
+
+Current Qwen3.6-27B / MetaMathQA / batch-72 results are tracked as four main
+versions. The NVMe lines distinguish the legacy CPU8/CPU14 probes from the
+current CPU15/NVMe1 default:
 
 | Version | Status | Peak GPU / CPU | Avg step | Avg TFLOPS | Last-100 tokens/s | Test eval loss |
 |:--------|:-------|:---------------|:---------|:-----------|:------------------|:---------------|
 | Baseline | Complete, 3841 steps | `60.40GB / 339.99GB` | `67.451s` | `176.9` | `1075.8` | `0.2854` |
 | Alpha | Partial, 1044/3841 steps | `68.84GB / 362.01GB` | `61.750s` | `193.2` | `1197.9` | `0.1260` at step 768 |
-| 8bit | Complete, 3841 steps | `68.84GB / 360.23GB` | `54.374s` | `219.3` | `1331.8` | `0.1187` |
+| 8bit_optim | Complete, 3841 steps | `68.84GB / 360.23GB` | `54.374s` | `219.3` | `1331.8` | `0.1187` |
+| NVMe/v1 CPU8 | Legacy probe observed at step 110/3841, no nonfinite/skipped steps | `69.54GB / 343.56GB` | `54.28s` step 2-64; `56.30s` last30 | `219.6` step 2-64; `212.0` last30 | `1358.6` step 2-64; `1311.4` last30 | initial `1.8878` |
+| NVMe/v2 CPU14 | Legacy probe observed at step 10/3841, no nonfinite/skipped steps | `68.84GB / 351.59GB` | `53.28s` step 2-10 | `223.7` step 2-10 | `1383.9` step 2-10 | initial `1.8878` |
+| NVMe/v5 CPU15 refhybrid gds-prefetch0 | Full run active on GPU3, step 971/3841, no nonfinite/skipped optimizer steps | `68.84GB / 354.57GB` | `52.819s` step 2-971; `53.386s` last100 | `225.65` step 2-971; `223.24` last100 | `1396.0` step 2-971; `1381.1` last100 | `0.12625` at step 768 |
 
 Compared with the completed baseline, alpha is about `+9.2%` TFLOPS on its
-partial run, and the completed 8bit version is about `+24.0%` TFLOPS. The current
-8bit result means `hybrid_adamw_8bit` with `eight_bit_fraction: 0.02` and
+partial run, and the completed 8bit_optim version is about `+24.0%` TFLOPS. The current
+8bit_optim result means `hybrid_adamw_8bit` with `eight_bit_fraction: 0.02` and
 `fast_grad_clip: true`; it is not the slower full CPU 8-bit AdamW path.
+The active NVMe/v1/v2 runs showed that adding NVMe without preserving the known
+fast recompute/GPU placement can save CPU RAM but may slow backward. NVMe/v5 is
+the corrected default: it keeps hybrid8bit's measured-fast block path and GPU
+checkpoint set, raises the CPU activation budget enough to avoid overusing NVMe,
+then solves the CPU/NVMe split under the same peak70 and communication constraints.
+The v5 runtime keeps the stable synchronous GDS reload path by default. The
+prefetch2 path remains useful for profiling overlap, but it is not the default
+because the GPU3 full probe saw one skipped optimizer step at train step 6.
+
+Current conclusion: NVMe/v5 is slightly faster than 8bit_optim under the same
+batch-72, peak70, Qwen3.6-27B setting, but the speedup is modest. At step2-971,
+NVMe/v5 reaches `225.65 TFLOPS` vs `223.66 TFLOPS` for the same 8bit_optim
+window, about `+0.89%`; test eval loss is aligned at step384/768. The more
+important reason to keep NVMe is capacity and flexibility: it gives the MIP a
+third activation tier for larger models, larger batches, or tighter CPU memory
+budgets where GPU+CPU placement would otherwise force more recompute or fail.
 
 Detailed source files, W&B run IDs, and notes are in
 [`docs/superpowers/specs/2026-07-12-lazy-train-three-versions-results.zh.md`](docs/superpowers/specs/2026-07-12-lazy-train-three-versions-results.zh.md).
+The NVMe-tier MIP details and solved schedule are in
+[`docs/superpowers/specs/2026-07-14-lazy-train-nvme-version.zh.md`](docs/superpowers/specs/2026-07-14-lazy-train-nvme-version.zh.md).
 
 Prepare the MetaMathQA 70-30 split if it is not already present:
 
@@ -182,6 +222,7 @@ Monitor a run:
 tmux list-sessions
 tmux attach -t <session>
 tail -f logs/<run>.log
+tail -f logs/<run>.log.cleanup
 tail -f metrics/<run>.jsonl
 nvidia-smi
 ```
@@ -189,6 +230,25 @@ nvidia-smi
 The runner scripts create timestamped logs, metrics, and final output
 directories. They also export `PATH=.venv/bin:$PATH`, which is required for
 DeepSpeed CPUAdam to find `ninja`.
+
+NVMe cleanup defaults are conservative:
+
+```bash
+NVME_OFFLOAD_CLEANUP=1          # cleanup this run's offload dir on exit
+NVME_STALE_CLEANUP_HOURS=24     # pre-launch cleanup threshold
+```
+
+The pre-launch stale cleanup excludes the current run directory, skips directories
+with live PID-marked activation files, and only removes direct children of
+`nvme_offload`.
+
+Manual dry-run cleanup:
+
+```bash
+.venv/bin/python3 scripts/cleanup_lazy_nvme_offload.py \
+  --root /data2/dataarc/wuxiaojun/RL/LazyTrain/nvme_offload \
+  --min-age-hours 24
+```
 
 Run the 8-bit optimizer smoke test:
 
@@ -220,7 +280,14 @@ Run the full 8bit version:
 
 ```bash
 cd /data2/dataarc/wuxiaojun/RL/LazyTrain
-GPU_ID=2 ./scripts/run_qwen3_6_27b_metamathqa_b72_lazy_peak70_hybrid8bit_tmux.sh
+GPU_ID=2 ./scripts/run_qwen3_6_27b_metamathqa_b72_lazy_peak70_8bit_optim_tmux.sh
+```
+
+Run the NVMe version:
+
+```bash
+cd /data2/dataarc/wuxiaojun/RL/LazyTrain
+GPU_ID=3 ./scripts/run_qwen3_6_27b_metamathqa_b72_lazy_peak70_nvme_tmux.sh
 ```
 
 Final model export happens after `num_steps` finishes. The current alpha configs
@@ -231,13 +298,17 @@ do not save a model at every eval interval.
 LAZY-Train models training as a small operations-research problem:
 
 - **Decision variables:** which layer boundaries become checkpoints, which
-  checkpoints stay on GPU, which are offloaded to CPU, and where H2D/D2H transfer
-  work is placed. The 8-bit optimizer variant also sets the optimizer-state
-  memory mode used when deriving available CPU activation space.
-- **Hard constraints:** peak GPU memory cap, CPU activation capacity, layer order,
-  checkpoint reachability, and shared PCIe bandwidth windows.
+  checkpoints stay on GPU, which are offloaded to CPU, which spill to NVMe, and
+  where PCIe fabric plus NVMe read/write transfer work is placed. The NVMe
+  version uses cuFile/GDS API for GPU tensor <-> NVMe raw-file spills; explicit
+  `cpu_staging` remains available only as a fallback mode. The 8-bit optimizer
+  variant also sets the optimizer-state memory mode used when deriving available
+  CPU activation space.
+- **Hard constraints:** peak GPU memory cap, CPU activation capacity, NVMe
+  activation capacity, layer order, checkpoint reachability, shared PCIe
+  bandwidth windows, and NVMe read/write bandwidth windows.
 - **Objective:** minimize training-step cost from recomputation and exposed
-  communication while keeping memory below the configured cap.
+  communication while keeping memory below the configured caps.
 
 The alpha schedule is generated with PySCIPOpt and stored as:
 
@@ -250,6 +321,17 @@ The experimental 8-bit optimizer schedule is:
 ```bash
 schedules/qwen3_6_27b_metamathqa_b72_lazy_peak70_8bitopt_pcie_pool.json
 ```
+
+The default NVMe/v5 tier schedule is:
+
+```bash
+schedules/qwen3_6_27b_metamathqa_b72_lazy_peak70_nvme_cpu15_refhybrid_pcie_nvme_pool.json
+```
+
+The legacy CPU14 v2 and CPU8/NVMe11 schedules are retained for comparison at
+`schedules/qwen3_6_27b_metamathqa_b72_lazy_peak70_nvme_cpu14_refhybrid_pcie_nvme_pool.json`,
+`schedules/qwen3_6_27b_metamathqa_b72_lazy_peak70_nvme_cpu14_pcie_nvme_pool.json`,
+and `schedules/qwen3_6_27b_metamathqa_b72_lazy_peak70_nvme_pcie_nvme_pool.json`.
 
 Estimate a new model before training:
 

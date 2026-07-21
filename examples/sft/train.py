@@ -144,6 +144,9 @@ def init_wandb(yaml_config, config_path, config):
         "enable_thinking": config.enable_thinking,
         "lazy_schedule_path": config.lazy_schedule_path,
         "lazy_zero_waste_recompute": config.lazy_zero_waste_recompute,
+        "lazy_nvme_offload_dir": config.lazy_nvme_offload_dir,
+        "lazy_nvme_mode": config.lazy_nvme_mode,
+        "lazy_nvme_prefetch_distance": config.lazy_nvme_prefetch_distance,
         "yaml": yaml_config,
     }
 
@@ -179,9 +182,32 @@ def get_final_model_dir(yaml_config):
     return os.environ.get("MEGATRAIN_FINAL_MODEL_DIR") or output_cfg.get("final_model_dir", "")
 
 
+def apply_env_runtime_overrides(config):
+    """Apply runner-provided runtime paths after YAML and CLI parsing."""
+    lazy_schedule_path = (
+        os.environ.get("MEGATRAIN_LAZY_SCHEDULE_PATH")
+        or os.environ.get("SCHEDULE")
+    )
+    if lazy_schedule_path:
+        config.lazy_schedule_path = lazy_schedule_path
+
+    lazy_nvme_offload_dir = (
+        os.environ.get("MEGATRAIN_LAZY_NVME_OFFLOAD_DIR")
+        or os.environ.get("NVME_OFFLOAD_DIR")
+    )
+    if lazy_nvme_offload_dir:
+        config.lazy_nvme_offload_dir = lazy_nvme_offload_dir
+
+    lazy_nvme_prefetch_distance = os.environ.get("MEGATRAIN_LAZY_NVME_PREFETCH_DISTANCE")
+    if lazy_nvme_prefetch_distance is not None:
+        config.lazy_nvme_prefetch_distance = max(0, int(lazy_nvme_prefetch_distance))
+
+    return config
+
+
 def should_save_final_model(yaml_config, final_model_dir):
     output_cfg = (yaml_config or {}).get("output", {})
-    return bool(output_cfg.get("save_final_model", False) or final_model_dir)
+    return bool(output_cfg.get("save_final_model", False))
 
 
 def get_optimizer_block_size(yaml_config):
@@ -638,6 +664,7 @@ def main():
     if args.devices:
         config.devices = [int(d) for d in args.devices.split(',')]
         config.world_size = len(config.devices)
+    apply_env_runtime_overrides(config)
 
     wandb_run = init_wandb(yaml_config, args.config, config)
     metrics_file, metrics_path = init_metrics_jsonl(yaml_config)
@@ -1080,6 +1107,9 @@ def main():
             lazy_num_cpu_offload_checkpoints = (
                 len(lazy_schedule.cpu_offload_set) if lazy_schedule is not None else 0
             )
+            lazy_num_nvme_offload_checkpoints = (
+                len(lazy_schedule.nvme_offload_set) if lazy_schedule is not None else 0
+            )
 
             metrics = {
                 "timestamp": time.time(),
@@ -1101,9 +1131,13 @@ def main():
                 "num_grad_slabs": config.num_grad_slabs,
                 "lazy_schedule_path": config.lazy_schedule_path,
                 "lazy_zero_waste_recompute": config.lazy_zero_waste_recompute,
+                "lazy_nvme_offload_dir": config.lazy_nvme_offload_dir,
+                "lazy_nvme_mode": config.lazy_nvme_mode,
+                "lazy_nvme_prefetch_distance": config.lazy_nvme_prefetch_distance,
                 "lazy_num_checkpoints": lazy_num_checkpoints,
                 "lazy_num_gpu_checkpoints": lazy_num_gpu_checkpoints,
                 "lazy_num_cpu_offload_checkpoints": lazy_num_cpu_offload_checkpoints,
+                "lazy_num_nvme_offload_checkpoints": lazy_num_nvme_offload_checkpoints,
                 "loss": loss_val,
                 "loss_is_finite": loss_is_finite,
                 "avg_loss": avg_loss,
@@ -1171,9 +1205,13 @@ def main():
                     "lazy/schedule_enabled": int(bool(config.lazy_schedule_path)),
                     "lazy/schedule_path": config.lazy_schedule_path,
                     "lazy/zero_waste_recompute": int(config.lazy_zero_waste_recompute),
+                    "lazy/nvme_offload_dir": config.lazy_nvme_offload_dir,
+                    "lazy/nvme_mode": config.lazy_nvme_mode,
+                    "lazy/nvme_prefetch_distance": config.lazy_nvme_prefetch_distance,
                     "lazy/num_checkpoints": lazy_num_checkpoints,
                     "lazy/num_gpu_checkpoints": lazy_num_gpu_checkpoints,
                     "lazy/num_cpu_offload_checkpoints": lazy_num_cpu_offload_checkpoints,
+                    "lazy/num_nvme_offload_checkpoints": lazy_num_nvme_offload_checkpoints,
                 }
                 if grad_norm_value is not None and math.isfinite(grad_norm_value):
                     wandb_metrics["train/grad_norm"] = grad_norm_value

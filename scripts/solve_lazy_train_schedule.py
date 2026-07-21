@@ -38,6 +38,12 @@ def parse_args():
     parser.add_argument("--max-segment-layers", type=int, default=4)
     parser.add_argument("--cpu-activation-budget-gb", type=float, default=0.0)
     parser.add_argument(
+        "--nvme-activation-budget-gb",
+        type=float,
+        default=0.0,
+        help="Persistent NVMe activation offload budget; disabled when <= 0",
+    )
+    parser.add_argument(
         "--cpu-memory-budget-gb",
         type=float,
         default=0.0,
@@ -62,16 +68,62 @@ def parse_args():
     parser.add_argument("--cpu-extra-overhead-gb", type=float, default=0.0)
     parser.add_argument("--activation-h2d-bandwidth-gbps", type=float, default=12.0)
     parser.add_argument("--activation-d2h-bandwidth-gbps", type=float, default=12.0)
+    parser.add_argument("--nvme-read-bandwidth-gbps", type=float, default=6.0)
+    parser.add_argument("--nvme-write-bandwidth-gbps", type=float, default=5.0)
+    parser.add_argument(
+        "--nvme-transfer-mode",
+        choices=("gds", "cpu_staging"),
+        default="gds",
+        help="NVMe activation path used for metadata and communication interpretation",
+    )
     parser.add_argument("--offload-exposed-fraction", type=float, default=1.0)
     parser.add_argument("--enable-overlap-aware-offload", action="store_true")
+    parser.add_argument("--enable-overlap-aware-nvme", action="store_true")
     parser.add_argument("--activation-comm-capacity-fraction", type=float, default=0.5)
     parser.add_argument("--activation-comm-window-ms-scale", type=float, default=1.0)
+    parser.add_argument("--nvme-comm-capacity-fraction", type=float, default=0.5)
+    parser.add_argument("--nvme-comm-window-ms-scale", type=float, default=1.0)
     parser.add_argument("--include-param-grad-pcie", action="store_true")
     parser.add_argument("--param-h2d-multiplier", type=float, default=1.0)
     parser.add_argument("--grad-d2h-multiplier", type=float, default=1.0)
     parser.add_argument("--cpu-offload-cost-ms", type=float, default=None)
+    parser.add_argument("--nvme-offload-cost-ms", type=float, default=None)
+    parser.add_argument(
+        "--hidden-cpu-offload-tiebreak-ms",
+        type=float,
+        default=0.0,
+        help="Secondary objective for hidden CPU activation transfers; keep tiny so recompute and exposed communication remain primary",
+    )
+    parser.add_argument(
+        "--hidden-nvme-offload-tiebreak-ms",
+        type=float,
+        default=0.0,
+        help="Secondary objective for hidden NVMe activation transfers; use a tiny positive value to prefer CPU over NVMe when primary objective ties",
+    )
+    parser.add_argument(
+        "--reference-schedule",
+        default="",
+        help="Optional schedule JSON whose selected_edges/checkpoints are used as a secondary tie-break reference",
+    )
+    parser.add_argument(
+        "--reference-edge-tiebreak-ms",
+        type=float,
+        default=0.0,
+        help="Secondary objective for deviating from reference schedule edges; keep tiny so modeled recompute and exposed communication remain primary",
+    )
+    parser.add_argument(
+        "--lock-reference-edges",
+        action="store_true",
+        help="Force the solved schedule to use the reference schedule's block edges; useful for tier-placement-only NVMe variants",
+    )
+    parser.add_argument(
+        "--lock-reference-gpu-checkpoints",
+        action="store_true",
+        help="Force the solved schedule to keep the reference schedule's GPU checkpoint boundaries",
+    )
     parser.add_argument("--layer-recompute-ms", type=float, default=20.0)
     parser.add_argument("--disable-cpu-offload", action="store_true")
+    parser.add_argument("--enable-nvme-offload", action="store_true")
     parser.add_argument("--disable-zero-waste-recompute", action="store_true")
     parser.add_argument("--checkpoint-penalty", type=float, default=1e-5)
     parser.add_argument("--time-limit-sec", type=float, default=30.0)
@@ -289,14 +341,39 @@ def main():
 
     h2d_ms = activation_bytes / max(args.activation_h2d_bandwidth_gbps, 1e-9) / 1e9 * 1000.0
     d2h_ms = activation_bytes / max(args.activation_d2h_bandwidth_gbps, 1e-9) / 1e9 * 1000.0
+    nvme_read_ms = activation_bytes / max(args.nvme_read_bandwidth_gbps, 1e-9) / 1e9 * 1000.0
+    nvme_write_ms = activation_bytes / max(args.nvme_write_bandwidth_gbps, 1e-9) / 1e9 * 1000.0
     estimated_cpu_offload_cost_ms = (h2d_ms + d2h_ms) * args.offload_exposed_fraction
+    if args.nvme_transfer_mode == "gds":
+        estimated_nvme_total_offload_cost_ms = (
+            max(d2h_ms, nvme_write_ms) + max(h2d_ms, nvme_read_ms)
+        ) * args.offload_exposed_fraction
+    else:
+        estimated_nvme_total_offload_cost_ms = (
+            d2h_ms + nvme_write_ms + nvme_read_ms + h2d_ms
+        ) * args.offload_exposed_fraction
+    estimated_nvme_storage_offload_cost_ms = (
+        nvme_read_ms + nvme_write_ms
+    ) * args.offload_exposed_fraction
     cpu_offload_cost = (
         estimated_cpu_offload_cost_ms
         if args.cpu_offload_cost_ms is None
         else args.cpu_offload_cost_ms
     )
+    estimated_nvme_offload_cost_ms = (
+        estimated_nvme_storage_offload_cost_ms
+        if args.enable_overlap_aware_offload
+        else estimated_nvme_total_offload_cost_ms
+    )
+    nvme_offload_cost = (
+        estimated_nvme_offload_cost_ms
+        if args.nvme_offload_cost_ms is None
+        else args.nvme_offload_cost_ms
+    )
     d2h_window_capacity_bytes = None
     h2d_window_capacity_bytes = None
+    nvme_write_window_capacity_bytes = None
+    nvme_read_window_capacity_bytes = None
     if args.enable_overlap_aware_offload:
         d2h_window_capacity_bytes = compute_comm_window_capacity_bytes(
             layer_costs_ms=layer_costs,
@@ -309,6 +386,19 @@ def main():
             bandwidth_gbps=args.activation_h2d_bandwidth_gbps,
             capacity_fraction=args.activation_comm_capacity_fraction,
             window_ms_scale=args.activation_comm_window_ms_scale,
+        )
+    if args.enable_overlap_aware_nvme:
+        nvme_write_window_capacity_bytes = compute_comm_window_capacity_bytes(
+            layer_costs_ms=layer_costs,
+            bandwidth_gbps=args.nvme_write_bandwidth_gbps,
+            capacity_fraction=args.nvme_comm_capacity_fraction,
+            window_ms_scale=args.nvme_comm_window_ms_scale,
+        )
+        nvme_read_window_capacity_bytes = compute_comm_window_capacity_bytes(
+            layer_costs_ms=layer_costs,
+            bandwidth_gbps=args.nvme_read_bandwidth_gbps,
+            capacity_fraction=args.nvme_comm_capacity_fraction,
+            window_ms_scale=args.nvme_comm_window_ms_scale,
         )
     mandatory_d2h_window_bytes = None
     mandatory_h2d_window_bytes = None
@@ -323,6 +413,20 @@ def main():
         mandatory_d2h_window_bytes = [
             int(estimated_layer_param_bytes * max(0.0, args.grad_d2h_multiplier))
             for _ in range(num_layers)
+        ]
+    reference_edges = None
+    reference_gpu_checkpoints = None
+    if args.reference_schedule:
+        reference_payload = json.loads(Path(args.reference_schedule).read_text())
+        reference_edges = reference_payload.get("metadata", {}).get("selected_edges")
+        if not reference_edges:
+            reference_checkpoints = reference_payload.get("checkpoints", [])
+            reference_edges = list(zip(reference_checkpoints[:-1], reference_checkpoints[1:]))
+        reference_policy = reference_payload.get("activation_policy", {})
+        reference_gpu_checkpoints = [
+            int(boundary)
+            for boundary, policy in reference_policy.items()
+            if policy == "checkpoint_gpu"
         ]
     estimated_model_params = estimate_model_param_count(text_config)
     optimizer_fraction_result = None
@@ -360,6 +464,9 @@ def main():
         cpu_activation_budget_bytes = int(args.cpu_activation_budget_gb * 1024**3)
     elif args.cpu_memory_budget_gb > 0:
         cpu_activation_budget_bytes = derived_cpu_activation_budget_bytes
+    nvme_activation_budget_bytes = None
+    if args.nvme_activation_budget_gb > 0:
+        nvme_activation_budget_bytes = int(args.nvme_activation_budget_gb * 1024**3)
 
     schedule = solve_lazy_activation_schedule(
         num_layers=num_layers,
@@ -368,16 +475,32 @@ def main():
         layer_recompute_costs=layer_costs,
         max_segment_layers=args.max_segment_layers,
         cpu_activation_budget_bytes=cpu_activation_budget_bytes,
+        nvme_activation_budget_bytes=nvme_activation_budget_bytes,
         cpu_offload_cost=cpu_offload_cost,
+        nvme_offload_cost=nvme_offload_cost,
+        hidden_cpu_offload_tiebreak_ms=args.hidden_cpu_offload_tiebreak_ms,
+        hidden_nvme_offload_tiebreak_ms=args.hidden_nvme_offload_tiebreak_ms,
         d2h_window_capacity_bytes=d2h_window_capacity_bytes,
         h2d_window_capacity_bytes=h2d_window_capacity_bytes,
+        nvme_write_window_capacity_bytes=nvme_write_window_capacity_bytes,
+        nvme_read_window_capacity_bytes=nvme_read_window_capacity_bytes,
         mandatory_d2h_window_bytes=mandatory_d2h_window_bytes,
         mandatory_h2d_window_bytes=mandatory_h2d_window_bytes,
         d2h_bandwidth_gbps=args.activation_d2h_bandwidth_gbps,
         h2d_bandwidth_gbps=args.activation_h2d_bandwidth_gbps,
+        nvme_write_bandwidth_gbps=args.nvme_write_bandwidth_gbps,
+        nvme_read_bandwidth_gbps=args.nvme_read_bandwidth_gbps,
+        nvme_transfer_mode=args.nvme_transfer_mode,
         allow_cpu_offload=not args.disable_cpu_offload,
+        allow_nvme_offload=args.enable_nvme_offload,
         skip_block_tail_recompute=not args.disable_zero_waste_recompute,
         checkpoint_penalty=args.checkpoint_penalty,
+        reference_edges=reference_edges,
+        reference_edge_tiebreak_ms=args.reference_edge_tiebreak_ms,
+        locked_edges=reference_edges if args.lock_reference_edges else None,
+        locked_gpu_checkpoints=(
+            reference_gpu_checkpoints if args.lock_reference_gpu_checkpoints else None
+        ),
         time_limit_sec=args.time_limit_sec,
         mip_gap=args.mip_gap,
     )
@@ -400,6 +523,7 @@ def main():
         "modeled_peak_cap_gb": modeled_peak_cap_gb,
         "activation_budget_gb": activation_budget_bytes / 1024**3,
         "cpu_activation_budget_gb": args.cpu_activation_budget_gb,
+        "nvme_activation_budget_gb": args.nvme_activation_budget_gb,
         "cpu_memory_budget_gb": args.cpu_memory_budget_gb,
         "cpu_extra_overhead_gb": args.cpu_extra_overhead_gb,
         "optimizer_state_mode": args.optimizer_state_mode,
@@ -424,10 +548,16 @@ def main():
         "derived_cpu_activation_budget_gb": derived_cpu_activation_budget_bytes / 1024**3,
         "activation_h2d_bandwidth_gbps": args.activation_h2d_bandwidth_gbps,
         "activation_d2h_bandwidth_gbps": args.activation_d2h_bandwidth_gbps,
+        "nvme_read_bandwidth_gbps": args.nvme_read_bandwidth_gbps,
+        "nvme_write_bandwidth_gbps": args.nvme_write_bandwidth_gbps,
+        "nvme_transfer_mode": args.nvme_transfer_mode,
         "offload_exposed_fraction": args.offload_exposed_fraction,
         "enable_overlap_aware_offload": args.enable_overlap_aware_offload,
+        "enable_overlap_aware_nvme": args.enable_overlap_aware_nvme,
         "activation_comm_capacity_fraction": args.activation_comm_capacity_fraction,
         "activation_comm_window_ms_scale": args.activation_comm_window_ms_scale,
+        "nvme_comm_capacity_fraction": args.nvme_comm_capacity_fraction,
+        "nvme_comm_window_ms_scale": args.nvme_comm_window_ms_scale,
         "include_param_grad_pcie": args.include_param_grad_pcie,
         "estimated_layer_param_bytes": estimated_layer_param_bytes,
         "estimated_layer_param_gb": estimated_layer_param_bytes / 1024**3,
@@ -443,6 +573,16 @@ def main():
             if h2d_window_capacity_bytes is not None
             else None
         ),
+        "nvme_write_window_capacity_gb": (
+            sum(nvme_write_window_capacity_bytes) / 1024**3
+            if nvme_write_window_capacity_bytes is not None
+            else None
+        ),
+        "nvme_read_window_capacity_gb": (
+            sum(nvme_read_window_capacity_bytes) / 1024**3
+            if nvme_read_window_capacity_bytes is not None
+            else None
+        ),
         "mandatory_d2h_window_gb": (
             sum(mandatory_d2h_window_bytes) / 1024**3
             if mandatory_d2h_window_bytes is not None
@@ -455,10 +595,28 @@ def main():
         ),
         "estimated_h2d_ms_per_activation": h2d_ms,
         "estimated_d2h_ms_per_activation": d2h_ms,
+        "estimated_nvme_read_ms_per_activation": nvme_read_ms,
+        "estimated_nvme_write_ms_per_activation": nvme_write_ms,
         "estimated_cpu_offload_cost_ms": estimated_cpu_offload_cost_ms,
+        "estimated_nvme_total_offload_cost_ms": estimated_nvme_total_offload_cost_ms,
+        "estimated_nvme_storage_offload_cost_ms": estimated_nvme_storage_offload_cost_ms,
+        "estimated_nvme_offload_cost_ms": estimated_nvme_offload_cost_ms,
         "cpu_offload_cost_ms": cpu_offload_cost,
+        "nvme_offload_cost_ms": nvme_offload_cost,
+        "hidden_cpu_offload_tiebreak_ms": args.hidden_cpu_offload_tiebreak_ms,
+        "hidden_nvme_offload_tiebreak_ms": args.hidden_nvme_offload_tiebreak_ms,
+        "reference_schedule": args.reference_schedule,
+        "reference_edge_tiebreak_ms": args.reference_edge_tiebreak_ms,
+        "lock_reference_edges": args.lock_reference_edges,
+        "lock_reference_gpu_checkpoints": args.lock_reference_gpu_checkpoints,
+        "nvme_pcie_path": (
+            "gpu_nvme_direct_dma"
+            if args.nvme_transfer_mode == "gds"
+            else "gpu_cpu_staging_then_cpu_nvme"
+        ),
         "layer_recompute_ms": args.layer_recompute_ms,
         "disable_cpu_offload": args.disable_cpu_offload,
+        "enable_nvme_offload": args.enable_nvme_offload,
         "disable_zero_waste_recompute": args.disable_zero_waste_recompute,
         "layer_costs": layer_costs,
     })
@@ -480,12 +638,18 @@ def main():
         "num_blocks": len(schedule.checkpoints) - 1,
         "num_gpu_checkpoints": schedule.metadata.get("num_gpu_checkpoints"),
         "num_cpu_offload_checkpoints": schedule.metadata.get("num_cpu_offload_checkpoints"),
+        "num_nvme_offload_checkpoints": schedule.metadata.get("num_nvme_offload_checkpoints"),
         "checkpoints": schedule.checkpoints,
         "objective_value": schedule.objective_value,
         "activation_budget_gb": activation_budget_bytes / 1024**3,
         "cpu_activation_budget_gb": (
             cpu_activation_budget_bytes / 1024**3
             if cpu_activation_budget_bytes is not None
+            else None
+        ),
+        "nvme_activation_budget_gb": (
+            nvme_activation_budget_bytes / 1024**3
+            if nvme_activation_budget_bytes is not None
             else None
         ),
         "modeled_peak_cap_gb": modeled_peak_cap_gb,
@@ -496,8 +660,18 @@ def main():
         "estimated_hybrid_step_sec": metadata.get("estimated_hybrid_step_sec"),
         "derived_cpu_activation_budget_gb": derived_cpu_activation_budget_bytes / 1024**3,
         "cpu_offload_cost_ms": cpu_offload_cost,
+        "nvme_offload_cost_ms": nvme_offload_cost,
+        "hidden_cpu_offload_tiebreak_ms": args.hidden_cpu_offload_tiebreak_ms,
+        "hidden_nvme_offload_tiebreak_ms": args.hidden_nvme_offload_tiebreak_ms,
+        "reference_schedule": args.reference_schedule,
+        "reference_edge_tiebreak_ms": args.reference_edge_tiebreak_ms,
+        "lock_reference_edges": args.lock_reference_edges,
+        "lock_reference_gpu_checkpoints": args.lock_reference_gpu_checkpoints,
+        "nvme_transfer_mode": args.nvme_transfer_mode,
         "overlap_aware_offload": schedule.metadata.get("overlap_aware_offload"),
+        "nvme_overlap_aware_offload": schedule.metadata.get("nvme_overlap_aware_offload"),
         "exposed_activation_comm_ms": schedule.metadata.get("exposed_activation_comm_ms"),
+        "exposed_nvme_comm_ms": schedule.metadata.get("exposed_nvme_comm_ms"),
         "mandatory_exposed_comm_ms": schedule.metadata.get("mandatory_exposed_comm_ms"),
         "mandatory_d2h_window_gb": metadata.get("mandatory_d2h_window_gb"),
         "mandatory_h2d_window_gb": metadata.get("mandatory_h2d_window_gb"),

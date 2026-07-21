@@ -19,16 +19,88 @@ import inspect
 import logging
 import copy
 import gc
+import os
 import threading
 import queue
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import torch
 import torch.nn as nn
 import torch.multiprocessing as mp
 
 from infinity.config.training import CPUMasterConfig
+from infinity.nvme_gds import read_tensor_gds, validate_nvme_mode, write_tensor_gds
 from infinity.scheduler.lazy_train import load_lazy_train_schedule
 
 logger = logging.getLogger(__name__)
+
+
+def _lazy_nvme_debug_enabled() -> bool:
+    return os.environ.get("LAZY_NVME_DEBUG_VALIDATE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _activation_debug_stats(tensor: torch.Tensor) -> dict[str, float | bool]:
+    with torch.no_grad():
+        detached = tensor.detach()
+        finite = bool(torch.isfinite(detached).all().item())
+        abs_values = torch.nan_to_num(
+            detached.abs(),
+            nan=0.0,
+            posinf=float("inf"),
+            neginf=float("inf"),
+        )
+        absmax = float(abs_values.amax().item())
+        flat = abs_values.reshape(-1)
+        sample_size = min(4096, flat.numel())
+        if sample_size == 0:
+            sample_mean_abs = 0.0
+        else:
+            stride = max(1, flat.numel() // sample_size)
+            sample = flat[::stride][:sample_size].float()
+            sample_mean_abs = float(sample.mean().item())
+        return {
+            "finite": finite,
+            "absmax": absmax,
+            "sample_mean_abs": sample_mean_abs,
+        }
+
+
+def _save_activation_to_nvme(path: str, tensor: torch.Tensor, event=None) -> str:
+    if event is not None:
+        event.synchronize()
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    torch.save(tensor, path)
+    return path
+
+
+def _save_activation_to_nvme_gds(
+    path: str,
+    tensor: torch.Tensor,
+    event,
+    device: torch.device,
+) -> dict[str, object]:
+    if event is not None:
+        event.synchronize()
+    torch.cuda.set_device(device)
+    return write_tensor_gds(path, tensor)
+
+
+def _read_activation_from_nvme_gds(
+    path: str,
+    shape,
+    dtype: torch.dtype,
+    device: torch.device,
+    write_future=None,
+) -> torch.Tensor:
+    if write_future is not None:
+        write_future.result()
+    torch.cuda.set_device(device)
+    return read_tensor_gds(path, shape=shape, dtype=dtype, device=device)
 
 # Try to import flash-attn CrossEntropyLoss
 try:
@@ -323,6 +395,8 @@ class _GPUContext:
         'compute_stream', 'weight_stream', 'grad_stream',
         'activation_offload_stream', 'activation_offload_events',
         'activation_cpu_buffers',
+        'activation_nvme_executor', 'activation_nvme_futures',
+        'activation_nvme_prefetch_futures', 'activation_nvme_staging_free',
         'weight_ready_events', 'h2d_done_events', 'backward_done_events',
         'buffer_busy_events', 'buffer_free_events', 'template_free_events',
         'param_sync_event', 'loss_backward_done', 'embedding_backward_done',
@@ -438,10 +512,22 @@ class CPUMasterModel:
                 len(self.lazy_schedule.checkpoints) - 1,
             )
             logger.info(
-                "LAZY-Train: activation placement GPU=%d CPU-offload=%d",
+                "LAZY-Train: activation placement GPU=%d CPU-offload=%d NVMe-offload=%d",
                 len(self.lazy_schedule.gpu_checkpoint_set),
                 len(self.lazy_schedule.cpu_offload_set),
+                len(self.lazy_schedule.nvme_offload_set),
             )
+            if self.lazy_schedule.nvme_offload_set and not config.lazy_nvme_offload_dir:
+                raise ValueError(
+                    "LAZY schedule uses offload_nvme but memory.lazy_nvme_offload_dir is empty"
+                )
+            if self.lazy_schedule.nvme_offload_set:
+                config.lazy_nvme_mode = validate_nvme_mode(config.lazy_nvme_mode)
+                logger.info("LAZY-Train: NVMe activation mode=%s", config.lazy_nvme_mode)
+                logger.info(
+                    "LAZY-Train: NVMe prefetch distance=%d",
+                    int(getattr(config, "lazy_nvme_prefetch_distance", 0)),
+                )
 
         # === Per-layer parameter metadata ===
         self.layer_param_shapes = []
@@ -609,6 +695,13 @@ class CPUMasterModel:
         ctx.activation_offload_stream = torch.cuda.Stream(device=device)
         ctx.activation_offload_events = {}
         ctx.activation_cpu_buffers = {}
+        ctx.activation_nvme_executor = ThreadPoolExecutor(
+            max_workers=2,
+            thread_name_prefix=f"lazy_nvme_gpu{gpu_idx}",
+        )
+        ctx.activation_nvme_futures = {}
+        ctx.activation_nvme_prefetch_futures = {}
+        ctx.activation_nvme_staging_free = {}
 
         # Synchronization events
         ctx.weight_ready_events = [torch.cuda.Event(enable_timing=False) for _ in range(2)]
@@ -956,6 +1049,27 @@ class CPUMasterModel:
             return layer_idx in self.lazy_checkpoint_layers
         return layer_idx % self.config.checkpoint_interval == 0
 
+    def _borrow_nvme_gds_staging_buffer(self, ctx, boundary_idx, tensor):
+        if not hasattr(ctx, "activation_nvme_staging_free"):
+            ctx.activation_nvme_staging_free = {}
+        key = (
+            boundary_idx,
+            tuple(tensor.shape),
+            tensor.dtype,
+            tensor.device.index,
+        )
+        free_list = ctx.activation_nvme_staging_free.get(key)
+        if free_list:
+            return key, free_list.pop()
+        return key, torch.empty_like(tensor, memory_format=torch.contiguous_format)
+
+    def _release_nvme_gds_staging_buffer(self, ctx, key, tensor):
+        if ctx is None or key is None or tensor is None:
+            return
+        if not hasattr(ctx, "activation_nvme_staging_free"):
+            ctx.activation_nvme_staging_free = {}
+        ctx.activation_nvme_staging_free.setdefault(key, []).append(tensor)
+
     def _stash_checkpoint(self, checkpoints, boundary_idx, hidden, ctx=None):
         tensor = hidden.detach()
         if self.lazy_schedule is not None and self.lazy_schedule.is_cpu_offloaded(boundary_idx):
@@ -989,11 +1103,195 @@ class CPUMasterModel:
             tensor.record_stream(ctx.activation_offload_stream)
             ctx.activation_offload_events[boundary_idx] = event
             checkpoints[boundary_idx] = cpu_tensor
+        elif self.lazy_schedule is not None and self.lazy_schedule.is_nvme_offloaded(boundary_idx):
+            if ctx is None:
+                raise ValueError("LAZY NVMe activation offload requires an NVMe activation offload context")
+            offload_dir = getattr(self.config, "lazy_nvme_offload_dir", "")
+            if not offload_dir:
+                raise ValueError("LAZY NVMe activation offload context requires memory.lazy_nvme_offload_dir")
+            if not hasattr(ctx, "activation_nvme_futures"):
+                ctx.activation_nvme_futures = {}
+            if not hasattr(ctx, "activation_nvme_executor"):
+                ctx.activation_nvme_executor = ThreadPoolExecutor(
+                    max_workers=2,
+                    thread_name_prefix=f"lazy_nvme_gpu{getattr(ctx, 'gpu_idx', 0)}",
+                )
+
+            mode = validate_nvme_mode(getattr(self.config, "lazy_nvme_mode", "gds"))
+            path = (
+                Path(offload_dir)
+                / f"pid{os.getpid()}_gpu{getattr(ctx, 'gpu_idx', 0)}_boundary{boundary_idx}"
+            )
+            if mode == "gds":
+                if tensor.device.type != "cuda":
+                    raise ValueError("GDS NVMe activation offload requires a CUDA tensor")
+                debug_stats = None
+                use_gds_staging = bool(getattr(self.config, "lazy_nvme_gds_staging", False))
+                if use_gds_staging:
+                    staging_key, snapshot = self._borrow_nvme_gds_staging_buffer(
+                        ctx,
+                        boundary_idx,
+                        tensor,
+                    )
+                    with torch.cuda.stream(ctx.compute_stream):
+                        snapshot.copy_(tensor, non_blocking=True)
+                        event = torch.cuda.Event(enable_timing=False)
+                        event.record(ctx.compute_stream)
+                else:
+                    if not tensor.is_contiguous():
+                        tensor = tensor.contiguous()
+                    with torch.cuda.stream(ctx.compute_stream):
+                        snapshot = tensor.clone()
+                        event = torch.cuda.Event(enable_timing=False)
+                        event.record(ctx.compute_stream)
+                if _lazy_nvme_debug_enabled():
+                    event.synchronize()
+                    debug_stats = _activation_debug_stats(snapshot)
+                    logger.info(
+                        "LAZY-Train NVMe debug write boundary=%d stats=%s",
+                        boundary_idx,
+                        debug_stats,
+                    )
+                future = ctx.activation_nvme_executor.submit(
+                    _save_activation_to_nvme_gds,
+                    str(path) + ".gds",
+                    snapshot,
+                    event,
+                    ctx.device,
+                )
+                if use_gds_staging:
+                    released_snapshot = snapshot
+
+                    def release_staging_when_done(_future, key=staging_key):
+                        nonlocal released_snapshot
+                        snapshot_to_release = released_snapshot
+                        released_snapshot = None
+                        self._release_nvme_gds_staging_buffer(
+                            ctx,
+                            key,
+                            snapshot_to_release,
+                        )
+
+                    future.add_done_callback(release_staging_when_done)
+                checkpoints[boundary_idx] = {
+                    "kind": "lazy_nvme_activation",
+                    "mode": "gds",
+                    "path": str(path) + ".gds",
+                    "future": future,
+                    "shape": tuple(tensor.shape),
+                    "dtype": tensor.dtype,
+                    "debug_write_stats": debug_stats,
+                }
+            else:
+                if not hasattr(ctx, "activation_cpu_buffers"):
+                    ctx.activation_cpu_buffers = {}
+                if not hasattr(ctx, "activation_offload_events"):
+                    ctx.activation_offload_events = {}
+                path = str(path) + ".pt"
+                if tensor.device.type == "cuda":
+                    buffer_key = (boundary_idx, tuple(tensor.shape), tensor.dtype, "nvme")
+                    cpu_tensor = ctx.activation_cpu_buffers.get(buffer_key)
+                    if cpu_tensor is None:
+                        cpu_tensor = torch.empty(
+                            tuple(tensor.shape),
+                            dtype=tensor.dtype,
+                            device="cpu",
+                            pin_memory=True,
+                        )
+                        ctx.activation_cpu_buffers[buffer_key] = cpu_tensor
+
+                    with torch.cuda.stream(ctx.activation_offload_stream):
+                        ctx.activation_offload_stream.wait_stream(ctx.compute_stream)
+                        cpu_tensor.copy_(tensor, non_blocking=True)
+                        event = torch.cuda.Event(enable_timing=False)
+                        event.record(ctx.activation_offload_stream)
+                    tensor.record_stream(ctx.activation_offload_stream)
+                    future = ctx.activation_nvme_executor.submit(
+                        _save_activation_to_nvme,
+                        path,
+                        cpu_tensor,
+                        event,
+                    )
+                else:
+                    future = ctx.activation_nvme_executor.submit(
+                        _save_activation_to_nvme,
+                        path,
+                        tensor.cpu(),
+                        None,
+                    )
+
+                checkpoints[boundary_idx] = {
+                    "kind": "lazy_nvme_activation",
+                    "mode": "cpu_staging",
+                    "path": path,
+                    "future": future,
+                }
+            ctx.activation_nvme_futures[boundary_idx] = future
         else:
             checkpoints[boundary_idx] = tensor
 
     def _materialize_checkpoint(self, checkpoints, boundary_idx, ctx):
         tensor = checkpoints[boundary_idx]
+        if isinstance(tensor, dict) and tensor.get("kind") == "lazy_nvme_activation":
+            if ctx is None:
+                raise ValueError("LAZY NVMe activation reload requires an activation offload context")
+            ctx_futures = getattr(ctx, "activation_nvme_futures", {})
+            future = tensor.get("future")
+            ctx_future = ctx_futures.pop(boundary_idx, None)
+            if future is None:
+                future = ctx_future
+            ctx_prefetch_futures = getattr(ctx, "activation_nvme_prefetch_futures", {})
+            ctx_prefetch_future = ctx_prefetch_futures.pop(boundary_idx, None)
+            prefetch_future = tensor.pop("prefetch_future", None)
+            if prefetch_future is None:
+                prefetch_future = ctx_prefetch_future
+            if future is not None and prefetch_future is None:
+                future.result()
+            path = Path(tensor["path"])
+            try:
+                if tensor.get("mode") == "gds":
+                    if prefetch_future is not None:
+                        restored = prefetch_future.result()
+                        if restored.device.type == "cuda":
+                            restored.record_stream(ctx.compute_stream)
+                        return restored
+                    ctx.compute_stream.synchronize()
+                    restored = read_tensor_gds(
+                        str(path),
+                        shape=tensor["shape"],
+                        dtype=tensor["dtype"],
+                        device=ctx.device,
+                    )
+                    if restored.device.type == "cuda":
+                        restored.record_stream(ctx.compute_stream)
+                    if _lazy_nvme_debug_enabled():
+                        read_stats = _activation_debug_stats(restored)
+                        logger.info(
+                            "LAZY-Train NVMe debug read boundary=%d write_stats=%s read_stats=%s",
+                            boundary_idx,
+                            tensor.get("debug_write_stats"),
+                            read_stats,
+                        )
+                    return restored
+                else:
+                    try:
+                        cpu_tensor = torch.load(path, map_location="cpu", weights_only=True)
+                    except TypeError:
+                        cpu_tensor = torch.load(path, map_location="cpu")
+                    if torch.cuda.is_available() and not cpu_tensor.is_pinned():
+                        cpu_tensor = cpu_tensor.pin_memory()
+                    with torch.cuda.stream(ctx.compute_stream):
+                        return cpu_tensor.to(ctx.device, non_blocking=True)
+            finally:
+                self._release_nvme_gds_staging_buffer(
+                    ctx,
+                    tensor.pop("staging_key", None),
+                    tensor.pop("staging_buffer", None),
+                )
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
         if tensor.device.type == "cpu":
             event = getattr(ctx, "activation_offload_events", {}).pop(boundary_idx, None)
             with torch.cuda.stream(ctx.compute_stream):
@@ -1001,6 +1299,57 @@ class CPUMasterModel:
                     ctx.compute_stream.wait_event(event)
                 return tensor.to(ctx.device, non_blocking=True)
         return tensor
+
+    def _prefetch_nvme_checkpoint(self, checkpoints, boundary_idx, ctx):
+        if ctx is None:
+            return None
+        tensor = checkpoints.get(boundary_idx)
+        if not (
+            isinstance(tensor, dict)
+            and tensor.get("kind") == "lazy_nvme_activation"
+            and tensor.get("mode") == "gds"
+        ):
+            return None
+        if tensor.get("prefetch_future") is not None:
+            return tensor["prefetch_future"]
+        if not hasattr(ctx, "activation_nvme_prefetch_futures"):
+            ctx.activation_nvme_prefetch_futures = {}
+        if boundary_idx in ctx.activation_nvme_prefetch_futures:
+            tensor["prefetch_future"] = ctx.activation_nvme_prefetch_futures[boundary_idx]
+            return tensor["prefetch_future"]
+        if not hasattr(ctx, "activation_nvme_executor"):
+            ctx.activation_nvme_executor = ThreadPoolExecutor(
+                max_workers=2,
+                thread_name_prefix=f"lazy_nvme_gpu{getattr(ctx, 'gpu_idx', 0)}",
+            )
+
+        future = ctx.activation_nvme_executor.submit(
+            _read_activation_from_nvme_gds,
+            tensor["path"],
+            tensor["shape"],
+            tensor["dtype"],
+            ctx.device,
+            tensor.get("future"),
+        )
+        tensor["prefetch_future"] = future
+        ctx.activation_nvme_prefetch_futures[boundary_idx] = future
+        return future
+
+    def _prefetch_upcoming_nvme_checkpoints(self, checkpoints, reversed_blocks, block_idx, ctx):
+        if self.lazy_schedule is None:
+            return
+        prefetch_distance = max(0, int(getattr(self.config, "lazy_nvme_prefetch_distance", 8)))
+        if prefetch_distance <= 0:
+            return
+        submitted = 0
+        for lookahead_idx in range(block_idx + 1, min(len(reversed_blocks), block_idx + 1 + prefetch_distance)):
+            boundary_idx = reversed_blocks[lookahead_idx][0]
+            if not self.lazy_schedule.is_nvme_offloaded(boundary_idx):
+                continue
+            if self._prefetch_nvme_checkpoint(checkpoints, boundary_idx, ctx) is not None:
+                submitted += 1
+            if submitted >= 1:
+                break
 
     def _backward_blocks(self):
         if self.lazy_schedule is not None:
@@ -1643,7 +1992,9 @@ class CPUMasterModel:
         del labels_gpu, hidden_after_norm, hidden_before_norm
 
         # Backward through layers
-        for block_start, block_end in reversed(self._backward_blocks()):
+        reversed_blocks = list(reversed(self._backward_blocks()))
+        for block_idx, (block_start, block_end) in enumerate(reversed_blocks):
+            self._prefetch_upcoming_nvme_checkpoints(checkpoints, reversed_blocks, block_idx, ctx)
             current_checkpoint = self._materialize_checkpoint(checkpoints, block_start, ctx)
 
             recompute_cache = {}
@@ -1930,7 +2281,9 @@ class CPUMasterModel:
         del hidden_after_norm_grad, logits
 
         # Backward through layers
-        for block_start, block_end in reversed(self._backward_blocks()):
+        reversed_blocks = list(reversed(self._backward_blocks()))
+        for block_idx, (block_start, block_end) in enumerate(reversed_blocks):
+            self._prefetch_upcoming_nvme_checkpoints(checkpoints, reversed_blocks, block_idx, ctx)
             current_checkpoint = self._materialize_checkpoint(checkpoints, block_start, ctx)
             recompute_cache = {}
             hidden_recompute = current_checkpoint

@@ -10,6 +10,45 @@
 
 大白话：以前 optimizer 只知道 activation offload 会走 PCIe，但不知道参数和梯度也在抢同一条路。现在模型会先扣掉参数 H2D 和梯度 D2H 占用的 PCIe 容量，activation offload 只能用剩下的窗口容量。藏不住的通信才算 exposed communication。
 
+未来 Muon 版本也应该沿用这个思路，而且要更进一步：
+
+```text
+Muon NS orthogonalization = 新的 GPU compute task
+参数/梯度/momentum 搬运 = PCIe/NVLink communication task
+目标 = 把通信藏进 GPU compute window，同时别让 NS 抢占关键 forward/backward 路径太多
+```
+
+大白话：Muon 不是简单把 CPUAdam 换个名字。它省 optimizer state，但新增了 GPU 矩阵计算；
+这个计算和参数、梯度、momentum 的搬运必须一起调度，否则很容易变成“省了显存/内存，拖慢了 step”。
+
+## 对比 Baseline 的核心创新
+
+LazyTrain 相比 baseline 的核心创新，不只是“把 activation 放到 CPU”或者“多做几个
+checkpoint”，而是把 **GPU 计算窗口** 和 **CPU-GPU 通信窗口** 放在同一个调度问题里优化。
+
+大白话：baseline 更像是 GPU 算到哪里，需要什么就搬什么；如果数据还没搬完，GPU 就只能等。
+LazyTrain 则提前问一个资源调度问题：
+
+```text
+GPU 正在算的时候，PCIe 能不能顺便把后面要用的数据搬好？
+GPU 正在算的时候，PCIe 能不能顺便把暂时不用的数据搬回 CPU？
+哪些通信能藏进计算时间里，哪些藏不住会让 GPU idle？
+```
+
+所以目标函数惩罚的不是全部通信，而是 **exposed communication**，也就是藏不进计算窗口、
+会让 GPU 等 PCIe 的那部分通信。能和计算 overlap 的通信，在目标里基本不被当成额外 step
+time。
+
+这就是 LazyTrain 对比 baseline 的关键差异：
+
+```text
+Baseline: 显存不够就重算或被动搬数据，GPU 可能等通信。
+LazyTrain: 预先规划 checkpoint、CPU offload、H2D/D2H，把通信尽量塞进 GPU compute window。
+```
+
+换句话说，LazyTrain 的优化目标不是单纯“省显存”，而是 **在显存受限时减少无效等待，让 GPU
+尽量一直做有用计算**。
+
 ## 数学建模
 
 ### 集合与参数
@@ -274,3 +313,7 @@ backward  = 31.20s
 3. 检查 `cpu_master.py` 里的 activation offload 是否非阻塞、是否用 pinned memory、是否真的能和 compute overlap。
 4. 先跑短程 `PCIe-pool peak68`，看 GPU peak、tokens/s、TFLOPS、loss 是否正常。
 5. 如果短程稳定，再跑 `PCIe-pool peak70`。
+6. 把 Muon 作为未来 v4 候选，而不是直接替换 CPUAdam。Muon 的 Newton-Schulz orthogonalization
+   是额外矩阵计算，CPU-native `CPUMuon` 大概率慢；更合理的是先调研 DeepSpeed-native
+   Muon + ZeRO/offload，并在调度模型里显式考虑 Muon update 计算位置、momentum state
+   residency、参数/梯度/动量的 GPU-CPU 通信 overlap。
