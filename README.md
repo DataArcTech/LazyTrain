@@ -10,9 +10,9 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue)](https://www.python.org/)
 [![PyTorch 2.0+](https://img.shields.io/badge/PyTorch-2.0%2B-orange)](https://pytorch.org/)
 
-**LAZY-Train turns memory-limited single-GPU LLM training into an explicit resource allocation problem. It schedules layer checkpoints, CPU activation offload, recomputation, and PCIe transfers under a peak GPU-memory budget, so limited H100 memory is used for useful training work instead of idle slack.**
+**LAZY-Train turns memory-limited single-GPU LLM training into an explicit resource allocation problem. It schedules layer checkpoints, CPU activation offload, recomputation, PCIe transfers, and optional NVMe activation spills under a peak GPU-memory budget, so limited H100/H800 memory is used for useful training work instead of idle slack.**
 
-[Quick Start](#quick-start) | [LAZY Alpha](#lazy-train-alpha-qwen36-27b--metamathqa) | [Resource Scheduling](#resource-scheduling-core) | [Supported Models](#supported-models) | [Acknowledgement](#acknowledgement)
+[Quick Start](#quick-start) | [LAZY Alpha](#lazy-train-alpha-qwen36-27b--metamathqa) | [Resource Scheduling](#resource-scheduling-core) | [Model Compatibility](#model-compatibility) | [Citation](#citation)
 
 </div>
 
@@ -41,10 +41,15 @@ loss, and EM can be compared under the same data split and optimizer.
   template conventions used here. LAZY-Train keeps the LlamaFactory-style
   `dataset_info.json` workflow and Qwen-compatible SFT formatting conventions.
 
+LAZY-Train is not a re-release of the original MegaTrain paper. Upstream
+MegaTrain remains the baseline and inherited runtime substrate; the LAZY
+contribution is the resource-allocation scheduler, compute/communication overlap
+modeling, 8-bit optimizer-state path, and NVMe-aware activation-tier extension.
+
 ## News
 
-- **4/17/2026:** Multi-GPU data parallelism — 4x H100 achieves **4x linear speedup** over single GPU. No NCCL required — workers read from shared memory independently. Thanks to [@ckgresla](https://github.com/ckgresla) for the initial multi-GPU PR that inspired this implementation!
-- **4/12/2026:** Fully integrated with the [VERL](https://github.com/verl-project/verl) framework — single H100 GPU GRPO training for Qwen3.5-27B. See [RL Training](#rl-training-grpo).
+- **7/2026:** LAZY-Train alpha release: Qwen3.6-27B / MetaMathQA / batch-72 experiments with matched MegaTrain-compatible baseline, PySCIPOpt peak70 scheduling, hybrid 8-bit optimizer-state support, and NVMe/v5 activation-tier scheduling.
+- **7/2026:** Modeling and experiment notes are tracked under `docs/superpowers/specs/`, including the MIP scheduler, hybrid 8-bit optimizer-state path, and NVMe/v5 tiered-storage schedule.
 
 
 ## Features
@@ -55,13 +60,10 @@ loss, and EM can be compared under the same data split and optimizer.
 - **Compute-communication overlap** -- The core difference from the baseline is to schedule CPU-GPU transfers into GPU compute windows, minimizing exposed communication that would otherwise leave the GPU waiting
 - **Alpha baseline parity** -- Provides matched MegaTrain baseline and LAZY peak70 configs for Qwen3.6-27B / MetaMathQA / batch 72
 - **Alpha+ hybrid 8-bit fast clip** -- Adds a switchable `hybrid_adamw_8bit` experiment version that keeps DeepSpeed CPUAdam as the speed path, assigns a small parameter slice to CPU 8-bit AdamW state, and enables fast foreach grad clipping
-- **Single GPU, Massive Models** -- Train 120B+ models on one GPU by leveraging CPU RAM for parameter storage
-- **Multi-GPU Data Parallelism** -- Scale to multiple GPUs with super-linear speedup via spawn-based workers (no NCCL)
-- **Universal Model Support** -- Any HuggingFace decoder-only model works out of the box via `AutoModelForCausalLM`
-- **Hybrid Architecture** -- Automatic handling of mixed attention (linear + full) and MoE layers
+- **Inherited single-GPU layer streaming** -- Reuses the upstream MegaTrain-compatible CPU-RAM parameter store and layer-by-layer execution path
+- **Model compatibility through the inherited engine** -- HuggingFace decoder-only models, hybrid attention, and MoE layers follow the upstream model-discovery path; LAZY scheduling support should still be validated per model
 - **LlamaFactory-style Data** -- Flexible `dataset_info.json` registry with alpaca/sharegpt format support
-- **1.84x Faster** -- Outperforms DeepSpeed ZeRO-3 on 14B models through pipelined double-buffered execution
-- **YAML Configuration** -- Easy model/dataset/hyperparameter setup with 25+ ready-made configs
+- **YAML Configuration** -- Matched baseline / LAZY alpha / 8bit_optim / NVMe configs for the Qwen3.6-27B alpha experiments
 
 ## Quick Start
 
@@ -72,17 +74,11 @@ cd LazyTrain
 uv venv
 uv pip install -e .
 
-# SFT: Train with built-in demo data
-python examples/sft/train.py --config examples/sft/configs/llama3_8b.yaml
+# SFT: run the matched MegaTrain-compatible baseline
+GPU_ID=3 ./scripts/run_qwen3_6_27b_metamathqa_b72_baseline_tmux.sh
 
-# SFT: Train any supported model
-python examples/sft/train.py --config examples/sft/configs/qwen3_5_27b.yaml
-
-# SFT: Multi-GPU data parallel (no NCCL needed)
-python examples/sft/train.py --config examples/sft/configs/qwen_7b_4gpu.yaml
-
-# RL (GRPO): Single-GPU GRPO via VERL + the MegaTrain-compatible engine + SGLang
-CUDA_VISIBLE_DEVICES=0 bash examples/rl/run_qwen2_5_7b_megatrain.sh
+# SFT: run LAZY-Train NVMe/v5
+GPU_ID=3 ./scripts/run_qwen3_6_27b_metamathqa_b72_lazy_peak70_nvme_tmux.sh
 ```
 
 ## LAZY-Train Alpha: Qwen3.6-27B + MetaMathQA
@@ -350,7 +346,13 @@ for Qwen 27B and GPT-OSS-120B examples.
 For the current peak70 alpha, the modeled cap is 70GB on an 80GB H100, leaving
 headroom for allocator fragmentation, kernels, and runtime buffers.
 
-## Supported Models
+## Model Compatibility
+
+The table below describes model families supported by the inherited
+MegaTrain-compatible HuggingFace loading path. It is a compatibility list, not a
+claim that every family below has already been benchmarked with the LAZY
+optimizer schedule. For a new model, run the estimator first and then validate a
+short smoke run before launching a full experiment.
 
 | Model Family | Model Sizes | Architecture |
 |:-------------|:------------|:-------------|
@@ -385,7 +387,10 @@ headroom for allocator fragmentation, kernels, and runtime buffers.
 | Any HF decoder-only model | Any size | Auto-detected |
 | Any HF VLM model | Any size | Auto-detected |
 
-> LAZY-Train inherits MegaTrain's HuggingFace `AutoModelForCausalLM` / `AutoModelForImageTextToText` model discovery. Both LLM and VLM models are supported without code changes. Vision encoders are CPU-offloaded just like decoder layers — GPU only holds what's currently computing.
+> LAZY-Train inherits MegaTrain's HuggingFace `AutoModelForCausalLM` /
+> `AutoModelForImageTextToText` model discovery. The current LAZY alpha is
+> validated on Qwen3.6-27B SFT; other LLM/VLM families should be treated as
+> inherited compatibility until benchmarked with a LAZY schedule.
 
 ## Data Preparation
 
@@ -455,7 +460,9 @@ optimizer:
 ```
 
 See [`examples/sft/configs/`](examples/sft/configs/) for ready-made SFT configurations.
-See [`examples/rl/`](examples/rl/) for GRPO training scripts (VERL + the MegaTrain-compatible engine).
+See [`examples/rl/`](examples/rl/) for inherited GRPO compatibility scripts
+(VERL + the MegaTrain-compatible engine). They are kept for compatibility, but
+the current LAZY alpha experiments focus on SFT scheduling.
 
 | Config | Model | Architecture |
 |:-------|:------|:-------------|
@@ -468,9 +475,13 @@ See [`examples/rl/`](examples/rl/) for GRPO training scripts (VERL + the MegaTra
 | `gpt_oss_20b.yaml` | GPT-OSS 20B | MoE |
 
 
-## RL Training (GRPO)
+## Inherited RL Compatibility (GRPO)
 
-LAZY-Train keeps MegaTrain's **single-GPU RL post-training** path via GRPO (Group Relative Policy Optimization), fully integrated with the [VERL](https://github.com/verl-project/verl) framework.
+LAZY-Train keeps the upstream MegaTrain-compatible **single-GPU RL
+post-training** path via GRPO (Group Relative Policy Optimization) and
+[VERL](https://github.com/verl-project/verl). This section is retained as
+compatibility documentation. It is not the main contribution evaluated by the
+current LAZY-Train alpha.
 
 ### Architecture
 
@@ -479,10 +490,12 @@ On a single GPU, three components coexist without weight reloading:
 | Component | Where | GPU Memory |
 |:----------|:------|:-----------|
 | **SGLang (FP8)** | GPU — rollout inference | ~3.5 GB/B params (FP8 weights + KV cache) |
-| **LAZY/MegaTrain engine** | CPU→GPU — actor & ref training | ~4-9 GB transient (layer-by-layer streaming) |
+| **MegaTrain-compatible training engine** | CPU→GPU — actor & ref training | ~4-9 GB transient (layer-by-layer streaming) |
 | **VERL** | Orchestration — data, advantages, logging | Minimal |
 
-The inherited MegaTrain engine stores all parameters and optimizer states in CPU RAM (~12 GB per 1B params). The GPU only holds one layer at a time during training, while SGLang's FP8 model weights stay resident for fast rollout generation.
+The inherited engine stores all parameters and optimizer states in CPU RAM
+(~12 GB per 1B params). The GPU only holds one layer at a time during training,
+while SGLang's FP8 model weights stay resident for rollout generation.
 
 ### Quick Start
 
@@ -510,6 +523,9 @@ CUDA_VISIBLE_DEVICES=0 bash examples/rl/run_qwen2_5_7b_megatrain.sh \
     actor_rollout_ref.actor.optim.lr=5e-7
 ```
 
+The RL script and Hydra strategy names still contain `megatrain` because they
+refer to the inherited training backend implementation.
+
 ### Tested Configurations (Single H100 80GB, GSM8K)
 
 | Model | Batch Size | n | GPU Memory | Time/Step | Throughput |
@@ -522,7 +538,7 @@ CUDA_VISIBLE_DEVICES=0 bash examples/rl/run_qwen2_5_7b_megatrain.sh \
 All parameters are standard VERL Hydra configs. Key MegaTrain-compatible engine knobs:
 
 ```bash
-# Use MegaTrain as training backend (actor + reference)
+# Use the inherited MegaTrain-compatible backend (actor + reference)
 model_engine=megatrain
 actor_rollout_ref.actor.strategy=megatrain
 actor_rollout_ref.ref.strategy=megatrain
@@ -541,7 +557,7 @@ actor_rollout_ref.rollout.gpu_memory_utilization=0.5       # fraction for KV cac
 See [`examples/rl/`](examples/rl/) for ready-to-run scripts.
 See [`verl/workers/engine/megatrain/`](verl/workers/engine/megatrain/) for the engine implementation.
 
-### Key Techniques
+### Inherited Techniques
 
 - **Double buffering** for overlapped CPU→GPU weight transfer
 - **Per-layer structure grouping** for hybrid/MoE architectures
@@ -601,20 +617,18 @@ uv pip install sglang[all]                            # SGLang rollout engine
 
 ## Citation
 
-If you use the inherited MegaTrain engine in your research, please cite the
-upstream MegaTrain paper:
+If you use LAZY-Train, please cite LAZY-Train as the primary software artifact:
 
 ```bibtex
-@misc{yuan2026megatrainprecisiontraining100b,
-      title={MegaTrain: Full Precision Training of 100B+ Parameter Large Language Models on a Single GPU}, 
-      author={Zhengqing Yuan and Hanchi Sun and Lichao Sun and Yanfang Ye},
-      year={2026},
-      eprint={2604.05091},
-      archivePrefix={arXiv},
-      primaryClass={cs.CL},
-      url={https://arxiv.org/abs/2604.05091}, 
+@misc{wu2026lazytrain,
+  title        = {LAZY-Train: Limited-resource Allocation toward Zero-waste Yield Optimization in Large Language Model Training},
+  author       = {Wu, Xiaojun},
+  year         = {2026},
+  url          = {https://github.com/DataArcTech/LazyTrain},
+  note         = {Alpha software release}
 }
 ```
+
 
 ## Acknowledgement
 
